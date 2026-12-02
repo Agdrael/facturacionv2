@@ -30,15 +30,17 @@ class SaleCalculationService
             $name = (string) $product->getAttribute('descrip');
             $price = (string) $product->getAttribute('p_venta');
             $quantity = (string) $item['quantity'];
+            $incomeAccount = (string) $product->getAttribute('c_ing');
             if ($academic !== null) {
                 $year = $this->tuition->resolveSchoolYear(isset($academic['schoolYear']) ? (int) $academic['schoolYear'] : null);
                 $cacheKey = $academic['studentId'].':'.$academic['responsibleType'].':'.$year;
-                $feeCache[$cacheKey] ??= $this->tuition->fees((string) $academic['studentId'], (string) $academic['responsibleType'], $year)['fees'];
+                $feeCache[$cacheKey] ??= $this->tuition->fees((string) $academic['studentId'], (string) $academic['responsibleType'], $year, $data['document']['date'])['fees'];
                 $fee = collect($feeCache[$cacheKey])->first(fn (array $fee): bool => $fee['balanceId'] === (string) $academic['balanceId'] && $fee['fundingType'] === $academic['fundingType']);
                 if ($fee === null || ! $fee['canSelect'] || $fee['remaining'] <= 0 || $fee['product']['id'] !== (int) $item['productId'] || ! BigDecimal::of($quantity)->isEqualTo(1)) {
                     throw ValidationException::withMessages(['items.'.$index => 'La cuota cambió o ya no está disponible. Vuelve a seleccionarla.']);
                 }
                 $academic = [...$academic, 'schoolYear' => $fee['schoolYear'], 'month' => $fee['month']];
+                $incomeAccount = $fee['product']['incomeAccount'];
                 if ($academic['fundingType'] === 'normal') {
                     $this->credits->assertAcademicNotBilled($academic['studentId'], (int) $academic['schoolYear'], (int) $academic['month'], $academic['fundingType']);
                 }
@@ -93,7 +95,7 @@ class SaleCalculationService
                 'productId' => (int) $product->getKey(), 'code' => (string) $product->getAttribute('codigo'), 'name' => $name,
                 'quantity' => $quantity, 'netPrice' => $price, 'taxable' => $taxable,
                 'productType' => (string) $product->getAttribute('tipo_prod'), 'unit' => $unit,
-                'incomeAccount' => (string) $product->getAttribute('c_ing'), 'origin' => (string) ($product->getAttribute('grupo') ?: OrigenVenta::LIBRERIA->value),
+                'incomeAccount' => $incomeAccount, 'origin' => (string) ($product->getAttribute('grupo') ?: OrigenVenta::LIBRERIA->value),
                 'discountPercent' => (string) $discount, 'netDiscount' => (string) $itemDiscount->plus($globalDiscount),
                 'itemDiscount' => (string) $itemDiscount->multipliedBy($factor)->toScale(8, RoundingMode::HalfUp),
                 'globalDiscount' => (string) $globalDiscount->multipliedBy($factor)->toScale(8, RoundingMode::HalfUp),

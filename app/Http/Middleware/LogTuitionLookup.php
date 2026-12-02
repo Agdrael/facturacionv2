@@ -27,6 +27,7 @@ class LogTuitionLookup
             'search' => $request->query('q'),
             'requested_year' => $request->query('year'),
             'responsible' => $request->query('responsable'),
+            'issued_date' => $request->query('date'),
             'database' => config('database.connections.plataforma.database'),
         ];
         $this->write('info', 'TUITION_LOOKUP_REQUEST', $context);
@@ -37,14 +38,14 @@ class LogTuitionLookup
             $details = [
                 'status' => $response->getStatusCode(),
                 'returned_year' => $payload['schoolYear'] ?? $payload['student']['schoolYear'] ?? null,
-                'enrollment_year' => $payload['student']['enrollmentSchoolYear'] ?? null,
+                'academic_year' => $payload['student']['academicYear'] ?? null,
                 'total' => $payload['total'] ?? null,
                 'students' => array_map(fn (array $student): array => [
                     'id' => $student['id'] ?? null, 'year' => $student['schoolYear'] ?? null,
-                    'enrollment_year' => $student['enrollmentSchoolYear'] ?? null,
+                    'academic_year' => $student['academicYear'] ?? null,
                 ], $payload['data'] ?? []),
                 'fees' => array_map(fn (array $fee): array => array_intersect_key($fee, array_flip([
-                    'balanceId', 'schoolYear', 'month', 'fundingType', 'quota', 'paid', 'remaining', 'canSelect', 'configurationError',
+                    'balanceId', 'schoolYear', 'month', 'fundingType', 'quota', 'paid', 'remaining', 'deferred', 'canSelect', 'configurationError',
                 ])), $payload['fees'] ?? []),
                 'invalid_fields' => array_keys($payload['errors'] ?? []),
             ];

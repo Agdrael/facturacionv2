@@ -2,10 +2,10 @@
 
 namespace App\Services\Libreria;
 
+use App\Models\Contaduria\Cuenta;
 use App\Models\Plataforma\Estudiante;
-use App\Models\Plataforma\GradoEstudiante;
-use App\Models\Plataforma\RolEstudiante;
 use App\Models\Plataforma\SaldoPago;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\JoinClause;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -14,7 +14,7 @@ use Illuminate\Validation\ValidationException;
 
 class TuitionService
 {
-    public function __construct(private TuitionProductService $products) {}
+    public function __construct(private TuitionProductService $products, private AcademicEnrollmentService $enrollments, private AcademicIncomeAccountService $accounts) {}
 
     public const RESPONSIBLES = ['custom_275', 'custom_300', 'custom_304', 'clientes_varios', 'beca', 'bienhechor'];
 
@@ -162,7 +162,7 @@ class TuitionService
     }
 
     /** @return array{fees: list<array<string, mixed>>, schoolYear: int} */
-    public function fees(string $studentId, string $responsible, ?int $year = null): array
+    public function fees(string $studentId, string $responsible, ?int $year = null, ?string $date = null): array
     {
         if (! in_array($responsible, self::RESPONSIBLES, true)) {
             throw ValidationException::withMessages(['responsable' => 'Selecciona un responsable válido.']);
@@ -194,33 +194,49 @@ class TuitionService
         } elseif ($funding === 'bienhechor') {
             $query->whereNotNull('cuota_bienhechor');
         }
-        $products = $this->products->forStudent((int) $student->getAttribute('grade_id'), (string) $student->getAttribute('especialidad'), $funding);
-        $fees = $query->orderBy('mes')->orderBy('id_saldo')
-            ->get(['id_saldo', 'mes', 'codigo_barra', $quota, $paid, $balance])
-            ->map(function (SaldoPago $row) use ($funding, $quota, $paid, $balance, $products, $year): array {
-                $month = (int) $row->getAttribute('mes');
-                $id = (string) $row->getKey();
-                $concept = match (true) {
-                    $month === 1 => 'matricula', $month >= 2 && $month <= 11 => 'colegiatura', default => 'servicio_'.$month
-                };
-                $configuration = $products[$concept] ?? ['product' => null, 'error' => 'Falta configurar un producto para este servicio, grado, especialidad y responsable económico.'];
+        $products = $this->products->forStudent((string) $student->getAttribute('grade_code'), (string) $student->getAttribute('especialidad'), $funding);
+        $missingEnrollment = $student->getAttribute('grade_id') === null;
+        $issuedAt = $date === null ? CarbonImmutable::now('America/El_Salvador') : CarbonImmutable::parse($date, 'America/El_Salvador');
+        $rows = $query->orderBy('mes')->orderBy('id_saldo')->get(['id_saldo', 'mes', 'codigo_barra', $quota, $paid, $balance]);
+        $deferredAccount = $this->accounts->deferredAccount((string) $student->getAttribute('grade_code'), (string) $student->getAttribute('especialidad'));
+        $needsDeferred = $rows->contains(fn (SaldoPago $row): bool => $this->accounts->isDeferred($year, (int) $row->getAttribute('mes'), $issuedAt));
+        $deferredAccountExists = $needsDeferred && $deferredAccount !== null && Cuenta::query()->where('cuenta', $deferredAccount)->exists();
+        $fees = $rows->map(function (SaldoPago $row) use ($funding, $quota, $paid, $balance, $products, $year, $missingEnrollment, $issuedAt, $deferredAccount, $deferredAccountExists): array {
+            $month = (int) $row->getAttribute('mes');
+            $id = (string) $row->getKey();
+            $concept = match (true) {
+                $month === 1 => 'matricula', $month >= 2 && $month <= 11 => 'colegiatura', default => 'servicio_'.$month
+            };
+            $configuration = $products[$concept] ?? ['product' => null, 'error' => 'Falta configurar un producto para este servicio, grado, especialidad y responsable económico.'];
+            if ($missingEnrollment) {
+                $configuration = ['product' => null, 'error' => 'No existe una matrícula académica vigente para el año escolar '.SchoolYear::display($year).'. Revisa academico.matriculas antes de facturar.'];
+            }
+            $deferred = $this->accounts->isDeferred($year, $month, $issuedAt);
+            if ($deferred && $configuration['product'] !== null) {
+                if (! $deferredAccountExists) {
+                    $configuration = ['product' => null, 'error' => 'Falta configurar la cuenta de colegiaturas diferidas'.($deferredAccount === null ? ' para este grado y especialidad.' : ' '.$deferredAccount.' en el catálogo contable.')];
+                } else {
+                    $configuration['product']['incomeAccount'] = $deferredAccount;
+                }
+            }
 
-                return [
-                    'id' => $funding.':'.$id,
-                    'balanceId' => $id,
-                    'code' => (string) ($row->getAttribute('codigo_barra') ?? ''),
-                    'name' => $month === 1 ? 'Matrícula' : (isset(self::MONTHS[$month]) ? 'Colegiatura '.Str::lower(self::MONTHS[$month]) : 'Servicio '.$month),
-                    'quota' => $this->cents($row->getAttribute($quota)),
-                    'paid' => $this->cents($row->getAttribute($paid)),
-                    'remaining' => max(0, $this->cents($row->getAttribute($balance))),
-                    'month' => $month,
-                    'schoolYear' => $year,
-                    'fundingType' => $funding,
-                    'product' => $configuration['product'],
-                    'configurationError' => $configuration['error'],
-                    'canSelect' => $configuration['product'] !== null,
-                ];
-            })->values()->all();
+            return [
+                'id' => $funding.':'.$id,
+                'balanceId' => $id,
+                'code' => (string) ($row->getAttribute('codigo_barra') ?? ''),
+                'name' => $month === 1 ? 'Matrícula' : (isset(self::MONTHS[$month]) ? 'Colegiatura '.Str::lower(self::MONTHS[$month]) : 'Servicio '.$month),
+                'quota' => $this->cents($row->getAttribute($quota)),
+                'paid' => $this->cents($row->getAttribute($paid)),
+                'remaining' => max(0, $this->cents($row->getAttribute($balance))),
+                'month' => $month,
+                'schoolYear' => $year,
+                'fundingType' => $funding,
+                'deferred' => $deferred,
+                'product' => $configuration['product'],
+                'configurationError' => $configuration['error'],
+                'canSelect' => $configuration['product'] !== null,
+            ];
+        })->values()->all();
 
         return ['fees' => array_values($fees), 'schoolYear' => $year];
     }
@@ -230,12 +246,9 @@ class TuitionService
     {
         return Estudiante::query()
             ->whereIn('students.student_id', SaldoPago::query()->select('student_id')->where('syear', $year))
-            ->leftJoin((new RolEstudiante)->getTable().' as enrollment', function (JoinClause $join): void {
-                $join->on('enrollment.student_id', '=', 'students.student_id')
-                    ->where('enrollment.syear', '=', RolEstudiante::query()->selectRaw('MAX(syear)')->whereColumn('student_id', 'students.student_id'));
-            })
-            ->leftJoin((new GradoEstudiante)->getTable().' as grade', 'grade.id', '=', 'enrollment.grade_id')
-            ->select(['students.student_id', 'students.first_name', 'students.middle_name', 'students.last_name', 'enrollment.grade_id', 'enrollment.especialidad', 'enrollment.seccion', 'enrollment.syear as enrollment_year', 'grade.title'])
+            ->leftJoinSub($this->enrollments->query($year), 'academic', fn (JoinClause $join) => $join->on('academic.student_id', '=', 'students.student_id'))
+            ->select(['students.student_id', 'students.first_name', 'students.middle_name', 'students.last_name', 'academic.grade_id', 'academic.grade_code', 'academic.academic_year'])
+            ->addSelect(['academic.grade_name as title', 'academic.specialty as especialidad', 'academic.section as seccion'])
             ->selectRaw('? as school_year', [$year]);
     }
 
@@ -254,7 +267,7 @@ class TuitionService
             'specialty' => (string) $student->getAttribute('especialidad'),
             'section' => (string) $student->getAttribute('seccion'),
             'schoolYear' => (int) $student->getAttribute('school_year'),
-            'enrollmentSchoolYear' => $student->getAttribute('enrollment_year') !== null ? (int) $student->getAttribute('enrollment_year') : null,
+            'academicYear' => $student->getAttribute('academic_year') !== null ? (int) $student->getAttribute('academic_year') : null,
         ];
     }
 

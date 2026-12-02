@@ -188,6 +188,7 @@ export function createTuitionState(options = {}) {
             try {
                 const query = new URLSearchParams({ responsable: this.tuitionResponsibleType });
                 if (this.tuitionSchoolYear !== null) query.set('year', this.tuitionSchoolYear);
+                if (this.document.date) query.set('date', this.document.date);
                 const data = await this.tuitionRequest(`${this.saleCatalogs.studentSearchUrl}/${encodeURIComponent(this.tuitionStudent.id)}/cuotas?${query}`);
                 if (sequence !== this.tuitionFeesSequence) return;
                 this.assertTuitionSchoolYear(data.schoolYear);

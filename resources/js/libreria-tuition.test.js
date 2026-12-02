@@ -25,10 +25,12 @@ function prepareSale(options = {}) {
 
 test('choosing the next school year sends its period to every lookup and preserves it in the generation payload', async () => {
     const sale = prepareSale({ schoolYear: 2025, schoolYears: [2025, 2026] });
+    sale.document.date = '2026-12-02';
     const originalRequest = sale.tuitionRequest; const urls = [];
     sale.tuitionRequest = async url => {
         const parsed = new URL(url, 'https://example.test'); urls.push(parsed);
         assert.equal(parsed.searchParams.get('year'), '2026');
+        if (parsed.pathname.endsWith('/cuotas')) assert.equal(parsed.searchParams.get('date'), '2026-12-02');
         const result = await originalRequest(url);
         if (result.data) result.data.forEach(row => { row.schoolYear = 2026; });
         if (result.student) result.student.schoolYear = 2026;

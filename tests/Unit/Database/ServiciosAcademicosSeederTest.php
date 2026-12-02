@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 uses(TestCase::class);
+require_once __DIR__.'/../../Fixtures/AcademicDatabase.php';
 
 beforeEach(function () {
     config(['database.default' => 'sqlite',
@@ -42,15 +43,7 @@ function prepareAcademicAssignments(): Connection
             'grupo' => 'COLEGIATURA', 'tipo_prod' => 'S', 'tipo_prec' => 'F', 'iva2' => 'E']);
     }
     $platform = DB::connection('plataforma');
-    $platform->getSchemaBuilder()->create('school_gradelevels', function (Blueprint $table) {
-        $table->integer('id')->primary();
-        $table->string('title');
-    });
-    foreach ([2 => '1°', 3 => '2°', 4 => '3°', 5 => '4°', 6 => '5°', 7 => '6°', 59 => '7°', 60 => '8°', 61 => '9°',
-        49 => 'Parvularia 4', 50 => 'Parvularia 5', 51 => 'Parvularia 6', 22 => '1er. Año', 23 => '2° Año', 24 => '3er. Año',
-        71 => 'Parvularia 4'] as $id => $title) {
-        $platform->table('school_gradelevels')->insert(['id' => $id, 'title' => $title]);
-    }
+    prepareAcademicCatalog($platform);
 
     return $db;
 }
@@ -60,7 +53,7 @@ test('academic assignments cover normal scholarship and benefactor tuition with 
 
     $this->seed(ServiciosAcademicosSeeder::class);
 
-    $this->assertDatabaseCount('libreria.servicios_academicos', 96);
+    $this->assertDatabaseCount('libreria.servicios_academicos', 186);
     foreach ([49 => 1, 71 => 1, 50 => 2, 51 => 3, 2 => 4, 61 => 12] as $grade => $product) {
         foreach (['normal', 'beca', 'bienhechor'] as $funding) {
             $this->assertDatabaseHas('libreria.servicios_academicos', ['grado_id' => $grade, 'especialidad' => '', 'producto_id' => $product,
@@ -91,7 +84,7 @@ test('repeating academic assignment seeding preserves identifiers and customized
     $this->seed(ServiciosAcademicosSeeder::class);
 
     expect($db->table('libreria.servicios_academicos')->orderBy('id')->pluck('id')->all())->toBe($ids);
-    $this->assertDatabaseCount('libreria.servicios_academicos', 96);
+    $this->assertDatabaseCount('libreria.servicios_academicos', 186);
     foreach (['beca', 'bienhechor'] as $funding) {
         $this->assertDatabaseHas('libreria.servicios_academicos', ['grado_id' => 24, 'especialidad' => 'desarrollo de software',
             'financiamiento' => $funding, 'producto_id' => 28]);
@@ -113,7 +106,7 @@ test('missing or invalid products prevent all academic assignment writes', funct
 
 test('missing platform grades prevent all academic assignment writes', function () {
     prepareAcademicAssignments();
-    DB::connection('plataforma')->table('school_gradelevels')->where('id', 51)->delete();
+    DB::connection('plataforma')->table('academico.grados')->where('codigo', 'PARV6')->delete();
 
     expect(fn () => $this->seed(ServiciosAcademicosSeeder::class))->toThrow(RuntimeException::class, 'No se encontró el grado Parvularia 6');
 

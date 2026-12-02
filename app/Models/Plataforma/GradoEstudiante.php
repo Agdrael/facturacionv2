@@ -8,5 +8,5 @@ class GradoEstudiante extends Model
 {
     protected $connection = 'plataforma';
 
-    protected $table = 'school_gradelevels';
+    protected $table = 'academico.grados';
 }

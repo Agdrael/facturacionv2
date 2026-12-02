@@ -43,6 +43,12 @@ class ProductosColegiaturaSeeder extends Seeder
         'COL-028' => ['Segundo año Salud', '51010126020102'],
     ];
 
+    /** @return array<string, array{string, string}> */
+    public static function catalog(): array
+    {
+        return self::PRODUCTS;
+    }
+
     public function run(): void
     {
         DB::transaction(function (): void {

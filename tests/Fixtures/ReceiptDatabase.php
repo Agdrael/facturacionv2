@@ -47,10 +47,10 @@ function prepareReceipts(TestCase $test, string $point = 'P004'): User
         $legacy->statement('CREATE TABLE public.'.$table.' ('.$columns.')');
     }
     $platform = DB::connection('plataforma');
+    require_once __DIR__.'/AcademicDatabase.php';
+    prepareAcademicCatalog($platform);
     $definitions = [
         'students' => 'student_id INTEGER PRIMARY KEY, first_name TEXT, middle_name TEXT, last_name TEXT',
-        'student_enrollment' => 'student_id INTEGER, syear INTEGER, grade_id INTEGER, especialidad TEXT, seccion TEXT',
-        'school_gradelevels' => 'id INTEGER PRIMARY KEY, title TEXT',
         'cxc' => 'id INTEGER PRIMARY KEY AUTOINCREMENT, student_id TEXT, monto NUMERIC, item_pago TEXT, fecha_transaccion TEXT, custom_275 TEXT, custom_277 TEXT, facturado BOOLEAN, cuenta_contable TEXT, recibo BOOLEAN, parciales NUMERIC, syear INTEGER, UNIQUE(student_id,item_pago,syear)',
         'revisiones' => 'id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER, monto NUMERIC, item_pago NUMERIC, custom_275 TEXT, custom_277 TEXT, estado TEXT, facturado BOOLEAN, numero_factura TEXT, syear INTEGER',
         'saldo_pagos' => 'id_saldo INTEGER PRIMARY KEY, student_id TEXT, mes INTEGER, syear INTEGER, cuota NUMERIC, pago NUMERIC, saldo NUMERIC, cuota_beca NUMERIC, pago_beca NUMERIC, saldo_beca NUMERIC, cuota_bienhechor NUMERIC, pago_bienhechor NUMERIC, saldo_bienhechor NUMERIC, fecha_actualizado TEXT, habilitado INTEGER',
@@ -85,8 +85,8 @@ function prepareReceipts(TestCase $test, string $point = 'P004'): User
     $test->seed(CashControlSeeder::class);
     $test->seed(ReceiptControlSeeder::class);
     $platform->table('public.students')->insert(['student_id' => 501, 'first_name' => 'Alumno', 'middle_name' => '', 'last_name' => 'Uno']);
-    $platform->table('public.school_gradelevels')->insert(['id' => 1, 'title' => '1°']);
-    $platform->table('public.student_enrollment')->insert(['student_id' => 501, 'syear' => 2025, 'grade_id' => 1, 'especialidad' => '']);
+    $platform->table('academico.grados')->where('id', 1)->update(['nombre' => '1°']);
+    $platform->table('academico.matriculas')->insert(['student_id' => 501, 'anio' => 2026, 'grado_id' => 1]);
     $legacy->table('public.cuentas_cargo_reporte')->insert(['nombre' => '1° cxc', 'llave' => '110201010101']);
 
     return $user;

@@ -8,5 +8,5 @@ class RolEstudiante extends Model
 {
     protected $connection = 'plataforma';
 
-    protected $table = 'student_enrollment';
+    protected $table = 'academico.matriculas';
 }

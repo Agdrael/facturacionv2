@@ -13,6 +13,7 @@ use Monolog\Handler\TestHandler;
 use Tests\TestCase;
 
 require_once __DIR__.'/../../../Fixtures/AccessDatabase.php';
+require_once __DIR__.'/../../../Fixtures/AcademicDatabase.php';
 
 uses(TestCase::class);
 
@@ -53,11 +54,13 @@ function prepareTuitionPlatform(): Connection
         $table->unique(['grado_id', 'especialidad', 'financiamiento', 'concepto'], 'servicios_academicos_asignacion_unique');
     });
     $catalog->table('public.catalogo_contabilidad')->insert(['cuenta' => '7101']);
+    $catalog->table('public.catalogo_contabilidad')->insert([['cuenta' => '210601020201'], ['cuenta' => '210601020202']]);
     $catalog->table('public.productos')->insert(['id_producto' => 501, 'codigo' => 'COL-TEST', 'descrip' => 'Colegiatura',
         'grupo' => 'COLEGIATURA', 'tipo_prod' => 'S', 'tipo_prec' => 'F', 'iva2' => 'E', 'unidad' => '99', 'c_ing' => '7101', 'p_venta' => 0]);
-    $catalog->table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 1, 'especialidad' => 'general',
+    $catalog->table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 2, 'especialidad' => 'general',
         'financiamiento' => 'normal', 'concepto' => 'colegiatura']);
     $db = DB::connection('plataforma');
+    prepareAcademicCatalog($db);
     $db->getSchemaBuilder()->create('students', function (Blueprint $table) {
         $table->integer('student_id')->primary();
         $table->string('first_name');
@@ -68,17 +71,6 @@ function prepareTuitionPlatform(): Connection
             122, 124, 290, 345, 291, 128, 125, 126, 127, 133] as $number) {
             $table->string('custom_'.$number)->nullable();
         }
-    });
-    $db->getSchemaBuilder()->create('student_enrollment', function (Blueprint $table) {
-        $table->integer('student_id');
-        $table->integer('grade_id');
-        $table->integer('syear');
-        $table->string('especialidad')->nullable();
-        $table->string('seccion')->nullable();
-    });
-    $db->getSchemaBuilder()->create('school_gradelevels', function (Blueprint $table) {
-        $table->integer('id')->primary();
-        $table->string('title');
     });
     $db->getSchemaBuilder()->create('saldo_pagos', function (Blueprint $table) {
         $table->integer('id_saldo')->primary();
@@ -91,7 +83,7 @@ function prepareTuitionPlatform(): Connection
             $table->decimal($column, 12, 4)->nullable();
         }
     });
-    $db->table('school_gradelevels')->insert(['id' => 1, 'title' => 'Primer año']);
+    $db->table('academico.grados')->where('id', 1)->update(['nombre' => 'Primer año']);
     $db->table('students')->insert([
         'student_id' => 1001, 'first_name' => 'Ana', 'middle_name' => 'Maria', 'last_name' => 'Prueba',
         'custom_53' => 'Padre', 'custom_275' => 'Responsable uno', 'custom_335' => 'NIT', 'custom_276' => '0614-123456-789-0',
@@ -105,7 +97,7 @@ function prepareTuitionPlatform(): Connection
         'custom_96' => 'Dirección madre', 'custom_84' => '7777-1111', 'custom_97' => '7777-2222', 'custom_98' => '7777-3333',
         'custom_124' => 'Dirección encargado', 'custom_125' => '6666-1111', 'custom_126' => '6666-2222', 'custom_127' => '6666-3333',
     ]);
-    $db->table('student_enrollment')->insert(['student_id' => 1001, 'grade_id' => 1, 'syear' => 2025, 'especialidad' => 'General', 'seccion' => 'A']);
+    $db->table('academico.matriculas')->insert(['student_id' => 1001, 'grado_id' => 1, 'anio' => 2026, 'especialidad_id' => 99, 'seccion' => 'A']);
 
     return $db;
 }
@@ -158,8 +150,8 @@ test('academic links follow product identifiers when its code and income account
 test('software enrollment resolves its explicit academic link regardless of capitalization and spacing', function (string $specialty) {
     $db = prepareTuitionPlatform();
     tuitionBalance($db, ['mes' => 10]);
-    $db->table('student_enrollment')->where('student_id', 1001)->update(['especialidad' => $specialty]);
-    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 1,
+    $db->table('academico.especialidades')->where('id', 99)->update(['nombre' => $specialty]);
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 2,
         'especialidad' => 'desarrollo de software', 'financiamiento' => 'normal', 'concepto' => 'colegiatura']);
     authenticateTuitionUser($this);
 
@@ -172,14 +164,13 @@ test('software enrollment resolves its explicit academic link regardless of capi
 test('a mismatched grade or specialty never borrows another students configured product', function (array $changes) {
     $db = prepareTuitionPlatform();
     tuitionBalance($db, ['mes' => 10]);
-    $db->table('school_gradelevels')->insert(['id' => 2, 'title' => 'Segundo año']);
-    $db->table('student_enrollment')->where('student_id', 1001)->update($changes);
+    $db->table('academico.matriculas')->where('student_id', 1001)->update($changes);
 
     $fee = app(TuitionService::class)->fees('1001', 'clientes_varios')['fees'][0];
 
     expect($fee['canSelect'])->toBeFalse()->and($fee['product'])->toBeNull();
     expect($fee['configurationError'])->toContain('Falta configurar');
-})->with(['different grade' => [['grade_id' => 2]], 'different specialty' => [['especialidad' => 'Electrónica']]]);
+})->with(['different grade' => [['grado_id' => 2]], 'different specialty' => [['especialidad_id' => 6]]]);
 
 test('invalid academic product configurations keep the fees visible but unselectable', function (array $changes) {
     $db = prepareTuitionPlatform();
@@ -213,7 +204,7 @@ test('explicit scholarship product links use their own account and still allow p
     DB::table('public.catalogo_contabilidad')->insert(['cuenta' => '7201']);
     DB::table('public.productos')->insert(['id_producto' => 502, 'codigo' => 'BECA-TEST', 'descrip' => 'Colegiatura beca',
         'grupo' => 'COLEGIATURA', 'tipo_prod' => 'S', 'tipo_prec' => 'F', 'iva2' => 'E', 'c_ing' => '7201', 'unidad' => '99']);
-    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 502, 'grado_id' => 1, 'especialidad' => 'general', 'financiamiento' => 'beca', 'concepto' => 'colegiatura']);
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 502, 'grado_id' => 2, 'especialidad' => 'general', 'financiamiento' => 'beca', 'concepto' => 'colegiatura']);
 
     $fee = app(TuitionService::class)->fees('1001', 'beca')['fees'][0];
 
@@ -228,7 +219,7 @@ test('explicit funded tuition links allow September October and November while k
     foreach ([9, 10, 11] as $month) {
         tuitionBalance($db, ['id_saldo' => $month, 'mes' => $month]);
     }
-    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 1, 'especialidad' => 'general',
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 2, 'especialidad' => 'general',
         'financiamiento' => $funding, 'concepto' => 'colegiatura']);
 
     $fees = app(TuitionService::class)->fees('1001', $funding)['fees'];
@@ -237,7 +228,7 @@ test('explicit funded tuition links allow September October and November while k
     foreach ($fees as $fee) {
         expect($fee)->toMatchArray(['canSelect' => true, 'configurationError' => null, 'fundingType' => $funding,
             'quota' => $quota, 'paid' => $paid, 'remaining' => $remaining]);
-        expect($fee['product'])->toMatchArray(['id' => 501, 'incomeAccount' => '7101']);
+        expect($fee['product'])->toMatchArray(['id' => 501, 'incomeAccount' => $fee['month'] === 11 ? '210601020201' : '7101']);
     }
     $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 9, 'saldo' => 80, 'saldo_beca' => 12.34, 'saldo_bienhechor' => 19.99], 'plataforma');
 })->with([
@@ -248,12 +239,12 @@ test('explicit funded tuition links allow September October and November while k
 test('next school year enrollment grade products and all pending months are selected dynamically each calendar year', function (int $calendarYear) {
     $db = prepareTuitionPlatform();
     $this->travelTo(now('America/El_Salvador')->setDate($calendarYear, 12, 2)->setTime(10, 0));
-    $db->table('school_gradelevels')->insert(['id' => 2, 'title' => 'Segundo año']);
-    $db->table('student_enrollment')->insert(['student_id' => 1001, 'grade_id' => 2, 'syear' => $calendarYear, 'especialidad' => 'General', 'seccion' => 'B']);
+    $db->table('academico.grados')->where('id', 2)->update(['nombre' => 'Segundo año']);
+    $db->table('academico.matriculas')->insert(['student_id' => 1001, 'grado_id' => 2, 'anio' => $calendarYear + 1, 'especialidad_id' => 99, 'seccion' => 'B']);
     DB::table('public.catalogo_contabilidad')->insert(['cuenta' => '7201']);
     DB::table('public.productos')->insert(['id_producto' => 502, 'codigo' => 'COL-NEXT', 'descrip' => 'Cuota siguiente grado',
         'grupo' => 'COLEGIATURA', 'tipo_prod' => 'S', 'tipo_prec' => 'F', 'iva2' => 'E', 'unidad' => '99', 'c_ing' => '7201', 'p_venta' => 0]);
-    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 502, 'grado_id' => 2, 'especialidad' => 'general', 'financiamiento' => 'normal', 'concepto' => 'colegiatura']);
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 502, 'grado_id' => 3, 'especialidad' => 'general', 'financiamiento' => 'normal', 'concepto' => 'colegiatura']);
     tuitionBalance($db, ['id_saldo' => 202, 'syear' => $calendarYear, 'mes' => 2, 'saldo' => 70]);
     $before = $db->table('saldo_pagos')->get()->toJson();
     authenticateTuitionUser($this);
@@ -267,17 +258,16 @@ test('next school year enrollment grade products and all pending months are sele
     $this->getJson(route('libreria.alumnos.cuotas', ['student' => '1001', 'year' => $calendarYear, 'responsable' => 'custom_275']))->assertOk()
         ->assertHeader('Cache-Control', 'max-age=0, no-store, private')
         ->assertJsonPath('schoolYear', $calendarYear)->assertJsonCount(1, 'fees')->assertJsonPath('fees.0.remaining', 7000)
-        ->assertJsonPath('fees.0.product.id', 502)->assertJsonPath('fees.0.product.incomeAccount', '7201')->assertJsonPath('fees.0.canSelect', true);
+        ->assertJsonPath('fees.0.product.id', 502)->assertJsonPath('fees.0.product.incomeAccount', '210601020202')->assertJsonPath('fees.0.canSelect', true);
     $this->getJson(route('libreria.alumnos.index', ['q' => '1001', 'year' => $calendarYear + 1]))->assertUnprocessable()->assertJsonValidationErrors('year');
     expect($db->table('saldo_pagos')->get()->toJson())->toBe($before);
 })->with([2026, 2027]);
 
-test('next year tuition uses its own balances with the last recorded academic data without a new enrollment', function (int $year) {
+test('next year tuition uses its own academic record and balances without reading legacy enrollment', function (int $year) {
     $db = prepareTuitionPlatform();
     $this->travelTo(now()->setDate($year, 12, 2));
-    $db->table('school_gradelevels')->insert(['id' => 2, 'title' => 'Grado anterior']);
-    $db->table('student_enrollment')->insert(['student_id' => 1001, 'grade_id' => 2, 'syear' => 2024, 'especialidad' => 'Anterior', 'seccion' => 'Z']);
-    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 1, 'especialidad' => 'general', 'financiamiento' => 'normal', 'concepto' => 'matricula']);
+    $db->table('academico.matriculas')->insert(['student_id' => 1001, 'grado_id' => 1, 'anio' => $year + 1, 'especialidad_id' => 99, 'seccion' => 'A']);
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 2, 'especialidad' => 'general', 'financiamiento' => 'normal', 'concepto' => 'matricula']);
     tuitionBalance($db, ['id_saldo' => 100, 'syear' => 2025, 'cuota' => 448.50, 'pago' => 448.50, 'saldo' => 0]);
     tuitionBalance($db, ['id_saldo' => 201, 'syear' => $year, 'cuota' => 488.50, 'pago' => 0, 'saldo' => 488.50]);
     tuitionBalance($db, ['id_saldo' => 202, 'syear' => $year, 'mes' => 2, 'cuota' => 142, 'pago' => 0, 'saldo' => 142]);
@@ -285,11 +275,11 @@ test('next year tuition uses its own balances with the last recorded academic da
     authenticateTuitionUser($this);
 
     $this->getJson(route('libreria.alumnos.index', ['q' => '1001', 'year' => $year]))->assertOk()
-        ->assertJsonPath('total', 1)->assertJsonPath('data.0.schoolYear', $year)->assertJsonPath('data.0.enrollmentSchoolYear', 2025);
+        ->assertJsonPath('total', 1)->assertJsonPath('data.0.schoolYear', $year)->assertJsonPath('data.0.academicYear', $year + 1);
     $this->getJson(route('libreria.alumnos.show', ['student' => 1001, 'year' => $year]))->assertOk()
         ->assertJsonPath('student.grade', 'Primer año')->assertJsonPath('student.section', 'A')
         ->assertJsonPath('student.specialty', 'General')->assertJsonPath('student.schoolYear', $year)
-        ->assertJsonPath('student.enrollmentSchoolYear', 2025)->assertJsonPath('responsibles.0.billing.name', 'Responsable uno');
+        ->assertJsonPath('student.academicYear', $year + 1)->assertJsonPath('responsibles.0.billing.name', 'Responsable uno');
     $this->getJson(route('libreria.alumnos.cuotas', ['student' => 1001, 'year' => $year, 'responsable' => 'custom_275']))->assertOk()
         ->assertJsonPath('schoolYear', $year)->assertJsonCount(2, 'fees')
         ->assertJsonPath('fees.0.balanceId', '201')->assertJsonPath('fees.0.quota', 48850)
@@ -301,15 +291,103 @@ test('next year tuition uses its own balances with the last recorded academic da
 
 test('students with balances remain visible without academic metadata but cannot use an unconfigured product', function () {
     $db = prepareTuitionPlatform();
-    $db->table('student_enrollment')->delete();
+    $db->table('academico.matriculas')->delete();
     tuitionBalance($db);
     authenticateTuitionUser($this);
 
     $this->getJson(route('libreria.alumnos.index', ['q' => '1001']))->assertOk()
-        ->assertJsonPath('total', 1)->assertJsonPath('data.0.enrollmentSchoolYear', null);
+        ->assertJsonPath('total', 1)->assertJsonPath('data.0.academicYear', null);
     $this->getJson(route('libreria.alumnos.cuotas', ['student' => 1001, 'responsable' => 'custom_275']))->assertOk()
         ->assertJsonPath('fees.0.remaining', 8000)->assertJsonPath('fees.0.canSelect', false)
         ->assertJsonPath('fees.0.product', null);
+});
+
+test('a missing or cancelled next year academic record never borrows a previous grade', function (bool $cancelled) {
+    $db = prepareTuitionPlatform();
+    tuitionBalance($db, ['syear' => 2026]);
+    if ($cancelled) {
+        $db->table('academico.matriculas')->insert(['student_id' => 1001, 'anio' => 2027, 'grado_id' => 1, 'estado' => 'anulada']);
+    }
+    authenticateTuitionUser($this);
+
+    $this->getJson(route('libreria.alumnos.show', ['student' => 1001, 'year' => 2026]))->assertOk()
+        ->assertJsonPath('student.academicYear', null)->assertJsonPath('student.grade', '');
+    $response = $this->getJson(route('libreria.alumnos.cuotas', ['student' => 1001, 'year' => 2026, 'responsable' => 'custom_275']))->assertOk()
+        ->assertJsonPath('fees.0.remaining', 8000)->assertJsonPath('fees.0.canSelect', false);
+
+    expect($response->json('fees.0.configurationError'))->toContain('academico.matriculas', '2027');
+})->with(['missing' => false, 'cancelled' => true]);
+
+test('contradictory product assignments for the same canonical grade block billing instead of choosing a product', function () {
+    $db = prepareTuitionPlatform();
+    tuitionBalance($db, ['mes' => 10]);
+    $other = (array) DB::table('public.productos')->where('id_producto', 501)->first();
+    DB::table('public.productos')->insert(array_replace($other, ['id_producto' => 502, 'codigo' => 'OTHER']));
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 502, 'grado_id' => 74, 'especialidad' => 'general',
+        'financiamiento' => 'normal', 'concepto' => 'colegiatura']);
+
+    $fee = app(TuitionService::class)->fees('1001', 'clientes_varios')['fees'][0];
+
+    expect($fee['canSelect'])->toBeFalse();
+    expect($fee['product'])->toBeNull();
+    expect($fee['configurationError'])->toContain('productos distintos');
+});
+
+test('the academic section identifier supplies the section without looking at legacy enrollment', function () {
+    $db = prepareTuitionPlatform();
+    tuitionBalance($db);
+    $db->table('academico.secciones')->insert(['id' => 7, 'codigo' => 'C']);
+    $db->table('academico.matriculas')->update(['seccion' => null, 'seccion_id' => 7]);
+    authenticateTuitionUser($this);
+
+    $this->getJson(route('libreria.alumnos.show', ['student' => 1001]))->assertOk()
+        ->assertJsonPath('student.section', 'C')->assertJsonPath('student.academicYear', 2026);
+});
+
+test('future monthly tuition uses deferred accounts based on the document date', function (string $issuedDate, string $account, bool $deferred) {
+    $db = prepareTuitionPlatform();
+    tuitionBalance($db, ['mes' => 11]);
+    authenticateTuitionUser($this);
+
+    $this->getJson(route('libreria.alumnos.cuotas', ['student' => 1001, 'responsable' => 'clientes_varios', 'date' => $issuedDate]))->assertOk()
+        ->assertJsonPath('fees.0.product.incomeAccount', $account)->assertJsonPath('fees.0.deferred', $deferred);
+
+    $this->assertDatabaseHas('public.productos', ['id_producto' => 501, 'c_ing' => '7101']);
+})->with([
+    'next month' => ['2026-10-28', '210601020201', true],
+    'current month' => ['2026-11-28', '7101', false],
+]);
+
+test('next year bachillerato deferred accounts distinguish technical and general specialties', function (int $grade, int $specialty, int $configuredGrade, string $configuredSpecialty, string $account) {
+    $db = prepareTuitionPlatform();
+    $db->table('academico.matriculas')->insert(['student_id' => 1001, 'anio' => 2027, 'grado_id' => $grade, 'especialidad_id' => $specialty]);
+    tuitionBalance($db, ['syear' => 2026, 'mes' => 2]);
+    DB::table('public.catalogo_contabilidad')->insert(['cuenta' => $account]);
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => $configuredGrade, 'especialidad' => $configuredSpecialty,
+        'concepto' => 'colegiatura', 'financiamiento' => 'normal']);
+    authenticateTuitionUser($this);
+
+    $this->getJson(route('libreria.alumnos.cuotas', ['student' => 1001, 'responsable' => 'clientes_varios', 'year' => 2026, 'date' => '2026-12-02']))->assertOk()
+        ->assertJsonPath('fees.0.product.incomeAccount', $account)->assertJsonPath('fees.0.deferred', true);
+})->with([
+    'technical third year' => [12, 3, 24, 'desarrollo de software', '210601020603'],
+    'general second year' => [11, 2, 23, 'salud', '210601020502'],
+]);
+
+test('next year matricula keeps its income account and missing deferred accounts block monthly tuition', function () {
+    $db = prepareTuitionPlatform();
+    $db->table('academico.matriculas')->insert(['student_id' => 1001, 'anio' => 2027, 'grado_id' => 1, 'especialidad_id' => 99]);
+    tuitionBalance($db, ['syear' => 2026]);
+    tuitionBalance($db, ['id_saldo' => 2, 'syear' => 2026, 'mes' => 2]);
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 2, 'especialidad' => 'general', 'concepto' => 'matricula', 'financiamiento' => 'normal']);
+    DB::table('public.catalogo_contabilidad')->where('cuenta', '210601020201')->delete();
+    authenticateTuitionUser($this);
+
+    $response = $this->getJson(route('libreria.alumnos.cuotas', ['student' => 1001, 'responsable' => 'clientes_varios', 'year' => 2026, 'date' => '2026-12-02']))->assertOk()
+        ->assertJsonPath('fees.0.product.incomeAccount', '7101')->assertJsonPath('fees.0.deferred', false)
+        ->assertJsonPath('fees.1.canSelect', false)->assertJsonPath('fees.1.product', null);
+
+    expect($response->json('fees.1.configurationError'))->toContain('210601020201');
 });
 
 test('academic lookup logs identify requested and returned years without exposing billing contacts', function (string $route, array $parameters) {
@@ -329,7 +407,7 @@ test('academic lookup logs identify requested and returned years without exposin
     expect($context['status'])->toBe(200);
     expect(json_encode($records))->not->toContain('01234567-8', 'uno@example.test', 'dos@example.test', 'Dirección padre');
     if ($route === 'libreria.alumnos.index') {
-        expect($context['students'])->toBe([['id' => '1001', 'year' => 2025, 'enrollment_year' => 2025]]);
+        expect($context['students'])->toBe([['id' => '1001', 'year' => 2025, 'academic_year' => 2026]]);
     } else {
         expect($context['returned_year'])->toBe(2025);
     }
@@ -368,7 +446,7 @@ test('the student search requires balances in the selected year and returns the 
     $db = prepareTuitionPlatform();
     tuitionBalance($db);
     $db->table('students')->insert(['student_id' => 1002, 'first_name' => 'Fuera', 'last_name' => 'Prueba']);
-    $db->table('student_enrollment')->insert(['student_id' => 1002, 'grade_id' => 1, 'syear' => 2024]);
+    $db->table('academico.matriculas')->insert(['student_id' => 1002, 'grado_id' => 1, 'anio' => 2025]);
     authenticateTuitionUser($this);
 
     $this->getJson(route('libreria.alumnos.index', ['q' => 'ANA Prueba']))->assertOk()
@@ -393,7 +471,7 @@ test('student name searches ignore accents and case across name parts while pres
         ['student_id' => 1006, 'first_name' => 'Jose', 'middle_name' => 'Angel', 'last_name' => 'Peña'],
     ] as $student) {
         $db->table('students')->insert($student);
-        $db->table('student_enrollment')->insert(['student_id' => $student['student_id'], 'grade_id' => 1, 'syear' => 2025]);
+        $db->table('academico.matriculas')->insert(['student_id' => $student['student_id'], 'grado_id' => 1, 'anio' => 2026]);
         tuitionBalance($db, ['id_saldo' => $student['student_id'], 'student_id' => $student['student_id']]);
     }
     authenticateTuitionUser($this);

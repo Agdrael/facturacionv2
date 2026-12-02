@@ -252,12 +252,13 @@ test('variable prices and sequential discounts are recalculated on the server', 
     $this->assertDatabaseHas('public.productos', ['p_venta' => 10]);
 });
 
-test('a next year sale without a new enrollment settles only the selected years balance and refuses a forged period', function () {
+test('a next year sale uses the academic enrollment and settles only the selected years balance and refuses a forged period', function () {
     prepareDteGeneration($this);
     prepareAcademicGeneration();
     $this->travelTo(now('America/El_Salvador')->setDate(2026, 12, 2)->setTime(10, 0));
     config(['services.factec.environment' => '01']);
     $platform = DB::connection('plataforma');
+    $platform->table('academico.matriculas')->insert(['student_id' => 101, 'anio' => 2027, 'grado_id' => 1, 'seccion' => 'B']);
     $platform->table('saldo_pagos')->insert(['id_saldo' => 201, 'student_id' => 101, 'syear' => 2026, 'mes' => 2, 'cuota' => 70, 'pago' => 0, 'saldo' => 70]);
     $input = dteSalePayload();
     $input['document']['date'] = '2026-12-02';
@@ -275,6 +276,7 @@ test('a next year sale without a new enrollment settles only the selected years 
 
     $this->assertDatabaseHas('libreria.venta_cuotas', ['saldo_id' => 201, 'anio' => 2026, 'mes' => 2, 'monto' => 70]);
     $journal = DB::table('libreria.venta_dtes')->where('id', $result->json('id'))->first();
+    $this->assertDatabaseHas('libreria.venta_detalles', ['venta_id' => $journal->venta_id, 'cuenta_abono' => '210601020201']);
     expect(json_decode($journal->documento, true)['cuerpoDocumento'][0]['descripcion'])->toContain('Año escolar 2027');
     DB::table('libreria.venta_dtes')->where('id', $journal->id)->update(['transmision_estado' => 'ACEPTADO', 'sello_recepcion' => 'SEAL']);
     $journal = DB::table('libreria.venta_dtes')->where('id', $journal->id)->first();
@@ -284,6 +286,29 @@ test('a next year sale without a new enrollment settles only the selected years 
     $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 101, 'syear' => 2025, 'saldo' => 50, 'pago' => 0], 'plataforma');
     $this->assertDatabaseHas('detalle_pagos', ['student_id' => 101, 'syear' => 2026, 'mes_pagado' => 2, 'monto' => 70], 'plataforma');
     $this->assertDatabaseCount('detalle_pagos', 1, 'plataforma');
+    Http::assertNothingSent();
+});
+
+test('one DTE keeps monthly income and next year deferred tuition in separate accounts for the same product', function () {
+    prepareDteGeneration($this);
+    prepareAcademicGeneration();
+    $platform = DB::connection('plataforma');
+    $platform->table('academico.matriculas')->insert(['student_id' => 101, 'anio' => 2027, 'grado_id' => 1]);
+    $platform->table('saldo_pagos')->insert(['id_saldo' => 201, 'student_id' => 101, 'syear' => 2026, 'mes' => 2, 'cuota' => 70, 'pago' => 0, 'saldo' => 70]);
+    $input = dteSalePayload();
+    $input['items'] = [];
+    foreach ([[101, 2025], [201, 2026]] as [$balanceId, $year]) {
+        $input['items'][] = ['productId' => 2, 'quantity' => '1', 'tuition' => ['studentId' => '101', 'balanceId' => (string) $balanceId,
+            'fundingType' => 'normal', 'responsibleType' => 'clientes_varios', 'schoolYear' => $year]];
+    }
+    $input['total'] = '120.00';
+    $input['payments'][0]['amount'] = '120.00';
+
+    $this->postJson(route('libreria.ventas.store'), $input)->assertCreated();
+
+    $this->assertDatabaseHas('libreria.venta_detalles', ['producto_id' => 2, 'valor_unitario' => 50, 'cuenta_abono' => '5101']);
+    $this->assertDatabaseHas('libreria.venta_detalles', ['producto_id' => 2, 'valor_unitario' => 70, 'cuenta_abono' => '210601020201']);
+    $this->assertDatabaseHas('public.productos', ['id_producto' => 2, 'c_ing' => '5101']);
     Http::assertNothingSent();
 });
 
@@ -322,7 +347,7 @@ test('scholarship and sponsor sales ignore family CXC but still reserve their ow
     $platform->table('public.cxc')->insert(['id' => 1, 'student_id' => '102', 'syear' => 2025, 'item_pago' => '11', 'monto' => 50, 'parciales' => 50, 'facturado' => true]);
     if ($funding === 'bienhechor') {
         $platform->table('saldo_pagos')->where('id_saldo', 102)->update(['cuota_bienhechor' => 25, 'pago_bienhechor' => 0, 'saldo_bienhechor' => 25]);
-        DB::table('libreria.servicios_academicos')->insert(['grado_id' => 1, 'especialidad' => '', 'financiamiento' => 'bienhechor', 'concepto' => 'colegiatura', 'producto_id' => 2]);
+        DB::table('libreria.servicios_academicos')->insert(['grado_id' => 2, 'especialidad' => '', 'financiamiento' => 'bienhechor', 'concepto' => 'colegiatura', 'producto_id' => 2]);
     }
     $input = dteSalePayload();
     $input['items'] = [['productId' => 2, 'quantity' => '1', 'discount' => 0, 'tuition' => [

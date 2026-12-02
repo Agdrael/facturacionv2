@@ -3,7 +3,6 @@
 namespace Database\Seeders;
 
 use App\Models\Contaduria\Producto;
-use App\Models\Plataforma\GradoEstudiante;
 use App\Services\Libreria\TuitionProductService;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +10,10 @@ use RuntimeException;
 
 class ServiciosAcademicosSeeder extends Seeder
 {
+    protected const string CONCEPT = 'colegiatura';
+
+    protected const string PREFIX = 'COL';
+
     /** @var array<string, array{string, string}> */
     private const ASSIGNMENTS = [
         'COL-001' => ['Parvularia 4', ''],
@@ -45,39 +48,50 @@ class ServiciosAcademicosSeeder extends Seeder
 
     public function run(): void
     {
-        $grades = GradoEstudiante::query()->get(['id', 'title'])
-            ->groupBy(fn (GradoEstudiante $grade): string => TuitionProductService::normalize((string) $grade->getAttribute('title')));
+        $grades = DB::connection('plataforma')->table('academico.grados')->pluck('codigo')->all();
         DB::transaction(function () use ($grades): void {
-            $products = Producto::query()->whereIn('codigo', array_keys(self::ASSIGNMENTS))->lockForUpdate()->get()->groupBy('codigo');
+            $codes = array_map(fn (string $code): string => str_replace('COL-', static::PREFIX.'-', $code), array_keys(self::ASSIGNMENTS));
+            $products = Producto::query()->whereIn('codigo', $codes)->lockForUpdate()->get()->groupBy('codigo');
             $rows = [];
             $now = now();
             foreach (self::ASSIGNMENTS as $code => [$title, $specialty]) {
+                $code = str_replace('COL-', static::PREFIX.'-', $code);
                 $matches = $products->get($code);
                 if ($matches === null || $matches->count() !== 1) {
-                    throw new RuntimeException('Debe existir un único producto '.$code.'. Ejecuta primero ProductosColegiaturaSeeder o corrige el catálogo.');
+                    $seeder = static::CONCEPT === 'matricula' ? 'MatriculasAcademicasSeeder' : 'ProductosColegiaturaSeeder';
+                    throw new RuntimeException('Debe existir un único producto '.$code.'. Ejecuta primero '.$seeder.' o corrige el catálogo.');
                 }
                 $product = $matches->sole();
                 if ($product->getAttribute('grupo') !== 'COLEGIATURA' || $product->getAttribute('tipo_prod') !== 'S'
                     || $product->getAttribute('tipo_prec') !== 'F' || $product->getAttribute('iva2') !== 'E') {
                     throw new RuntimeException('El producto '.$code.' debe ser un servicio de colegiatura exento y de precio fijo.');
                 }
-                $matchingGrades = $grades->get(TuitionProductService::normalize($title));
-                if ($matchingGrades === null || $matchingGrades->isEmpty()) {
+                $gradeCode = match ($title) {
+                    'Parvularia 4' => 'PARV4', 'Parvularia 5' => 'PARV5', 'Parvularia 6' => 'PARV6',
+                    '1°' => 'G1', '2°' => 'G2', '3°' => 'G3', '4°' => 'G4', '5°' => 'G5',
+                    '6°' => 'G6', '7°' => 'G7', '8°' => 'G8', '9°' => 'G9',
+                    '1er. Año' => 'B1', '2° Año' => 'B2', '3er. Año' => 'B3',
+                };
+                if (! in_array($gradeCode, $grades, true)) {
                     throw new RuntimeException('No se encontró el grado '.$title.' en la plataforma.');
                 }
-                foreach ($matchingGrades as $grade) {
+                foreach (TuitionProductService::configuredGradeIds($gradeCode) as $gradeId) {
                     $specialties = $specialty === 'Informática' ? ['Informática', 'Desarrollo de Software'] : [$specialty];
                     foreach ($specialties as $name) {
                         $rows[] = [
-                            'producto_id' => $product->getKey(), 'grado_id' => (int) $grade->getKey(),
+                            'producto_id' => $product->getKey(), 'grado_id' => $gradeId,
                             'especialidad' => TuitionProductService::normalize($name), 'financiamiento' => 'normal',
-                            'concepto' => 'colegiatura', 'created_at' => $now, 'updated_at' => $now,
+                            'concepto' => static::CONCEPT, 'created_at' => $now, 'updated_at' => $now,
                         ];
                     }
                 }
             }
-            DB::table('libreria.servicios_academicos')->upsert($rows,
-                ['grado_id', 'especialidad', 'financiamiento', 'concepto'], ['producto_id', 'updated_at']);
+            if (static::CONCEPT === 'matricula') {
+                DB::table('libreria.servicios_academicos')->insertOrIgnore($rows);
+            } else {
+                DB::table('libreria.servicios_academicos')->upsert($rows,
+                    ['grado_id', 'especialidad', 'financiamiento', 'concepto'], ['producto_id', 'updated_at']);
+            }
             // V1 shares tuition income accounts; each funding source keeps its own academic balances.
             foreach (['beca', 'bienhechor'] as $funding) {
                 DB::table('libreria.servicios_academicos')->insertOrIgnore(array_map(

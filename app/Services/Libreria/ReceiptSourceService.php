@@ -13,7 +13,7 @@ use Throwable;
 
 class ReceiptSourceService
 {
-    public function __construct(private TuitionService $tuition) {}
+    public function __construct(private TuitionService $tuition, private AcademicEnrollmentService $enrollments) {}
 
     public function legacy(): Connection
     {
@@ -116,12 +116,10 @@ class ReceiptSourceService
     {
         $year ??= $this->tuition->schoolYear();
         $student = $this->platform()->table('public.students')->where('student_id', $id)->first(['first_name', 'middle_name', 'last_name']);
-        $enrollment = $this->platform()->table('public.student_enrollment as e')->leftJoin('public.school_gradelevels as g', 'g.id', '=', 'e.grade_id')
-            ->where('e.student_id', $id)->where('e.syear', $year)->get(['g.title', 'e.seccion']);
-        $row = $enrollment->count() === 1 ? $enrollment->first() : null;
+        $row = $this->enrollments->find($id, $year);
 
         return ['id' => $id, 'name' => trim(implode(' ', array_filter([$student->first_name ?? '', $student->middle_name ?? '', $student->last_name ?? '']))),
-            'year' => $year, 'grade' => $row?->title, 'section' => $row?->seccion];
+            'year' => $year, 'grade' => $row?->grade_name, 'section' => $row?->section];
     }
 
     /** @return list<array{id: int, name: string, price: string, account: ?string, kind: string, requiresAccount: bool, requiresStudent: bool}> */

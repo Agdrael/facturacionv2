@@ -8,7 +8,7 @@ use Illuminate\Validation\ValidationException;
 
 class ReceiptSelectionService
 {
-    public function __construct(private ReceiptSourceService $sources) {}
+    public function __construct(private ReceiptSourceService $sources, private AcademicEnrollmentService $enrollments) {}
 
     /**
      * @param  array<string, mixed>  $input
@@ -96,16 +96,17 @@ class ReceiptSelectionService
 
     public function academicAccount(string $studentId, int $year): ?string
     {
-        $rows = $this->sources->platform()->table('public.student_enrollment as e')->join('public.school_gradelevels as g', 'g.id', '=', 'e.grade_id')
-            ->where('e.student_id', $studentId)->where('e.syear', $year)->get(['g.title', 'e.especialidad']);
-        if ($rows->count() !== 1) {
+        $row = $this->enrollments->find($studentId, $year);
+        if ($row === null) {
             return null;
         }
-        $row = $rows->first();
-        $grade = ['1er. Año' => '1°', '2° Año' => '2°', '3er. Año' => '3°'][$row->title] ?? $row->title;
+        $grade = AcademicEnrollmentService::accountGradeLabel($row->grade_code);
+        if ($grade === null) {
+            return null;
+        }
         $specialty = ['' => 'cxc', 'Sistemas Informáticos' => 'Info cxc', 'Desarrollo de Software' => 'Info cxc',
-            'Bachillerato General' => 'General/Salud cxc', 'Salud' => 'General/Salud cxc', 'Electrónica' => 'Electronica cxc',
-            'Diseño Gráfico' => 'Diseño cxc', 'Electromecánica' => 'Electromecanica cxc'][$row->especialidad ?? ''] ?? null;
+            'Bachillerato General' => 'General/Salud cxc', 'Comunicaciones' => 'General/Salud cxc', 'Salud' => 'General/Salud cxc', 'Electrónica' => 'Electronica cxc',
+            'Diseño Gráfico' => 'Diseño cxc', 'Electromecánica' => 'Electromecanica cxc'][$row->specialty] ?? null;
         if ($specialty === null) {
             return null;
         }

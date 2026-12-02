@@ -80,23 +80,24 @@ function dteSalePayload(): array
 
 function prepareAcademicGeneration(): void
 {
+    DB::table('public.catalogo_contabilidad')->insert(['cuenta' => '210601020201']);
     config(['database.connections.plataforma' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
     DB::purge('plataforma');
     $platform = DB::connection('plataforma');
+    require_once __DIR__.'/AcademicDatabase.php';
+    prepareAcademicCatalog($platform);
     $platform->statement('CREATE TABLE students (student_id INTEGER PRIMARY KEY, first_name TEXT, middle_name TEXT, last_name TEXT)');
-    $platform->statement('CREATE TABLE student_enrollment (student_id INTEGER, syear INTEGER, grade_id INTEGER, especialidad TEXT, seccion TEXT)');
-    $platform->statement('CREATE TABLE school_gradelevels (id INTEGER PRIMARY KEY, title TEXT)');
     $platform->statement('CREATE TABLE saldo_pagos (id_saldo INTEGER PRIMARY KEY, student_id INTEGER, syear INTEGER, mes INTEGER, codigo_barra TEXT, cuota NUMERIC, pago NUMERIC, saldo NUMERIC, becado BOOLEAN, cuota_beca NUMERIC, pago_beca NUMERIC, saldo_beca NUMERIC, cuota_bienhechor NUMERIC, pago_bienhechor NUMERIC, saldo_bienhechor NUMERIC, fecha_actualizado TEXT, habilitado INTEGER)');
     $platform->statement('CREATE TABLE detalle_pagos (id_detalle INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER, mes_pagado INTEGER, fecha TEXT, monto NUMERIC, lugar TEXT, syear INTEGER, uid_dte TEXT, fecha_emision_dte TEXT, numero_dte TEXT, facturado BOOLEAN, pago_beca BOOLEAN, pago_bienhechor BOOLEAN, estado TEXT, updated_at TEXT)');
     foreach ([101, 102] as $student) {
         $platform->table('students')->insert(['student_id' => $student, 'first_name' => 'Alumno', 'last_name' => (string) $student]);
-        $platform->table('student_enrollment')->insert(['student_id' => $student, 'syear' => 2025, 'grade_id' => 1, 'especialidad' => '', 'seccion' => 'A']);
+        $platform->table('academico.matriculas')->insert(['student_id' => $student, 'anio' => 2026, 'grado_id' => 1, 'seccion' => 'A']);
         $platform->table('saldo_pagos')->insert(['id_saldo' => $student, 'student_id' => $student, 'syear' => 2025, 'mes' => 11, 'codigo_barra' => 'CUOTA-'.$student, 'cuota' => 50, 'pago' => 0, 'saldo' => 50, 'becado' => true, 'cuota_beca' => 25, 'pago_beca' => 0, 'saldo_beca' => 25]);
     }
-    $platform->table('school_gradelevels')->insert(['id' => 1, 'title' => 'Primer grado']);
+    $platform->table('academico.grados')->where('id', 1)->update(['nombre' => 'Primer grado']);
     DB::statement('CREATE TABLE libreria.servicios_academicos (grado_id INTEGER, especialidad TEXT, financiamiento TEXT, concepto TEXT, producto_id INTEGER)');
     DB::table('public.productos')->insert(['id_producto' => 2, 'codigo' => 'COL-01', 'descrip' => 'Colegiatura', 'grupo' => 'COLEGIATURA', 'tipo_prod' => 'S', 'tipo_prec' => 'F', 'unidad' => '99', 'iva2' => 'E', 'p_venta' => 0, 'descuento' => false, 'c_ing' => '5101']);
     foreach (['normal', 'beca'] as $funding) {
-        DB::table('libreria.servicios_academicos')->insert(['grado_id' => 1, 'especialidad' => '', 'financiamiento' => $funding, 'concepto' => 'colegiatura', 'producto_id' => 2]);
+        DB::table('libreria.servicios_academicos')->insert(['grado_id' => 2, 'especialidad' => '', 'financiamiento' => $funding, 'concepto' => 'colegiatura', 'producto_id' => 2]);
     }
 }

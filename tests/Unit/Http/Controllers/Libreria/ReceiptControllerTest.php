@@ -49,7 +49,7 @@ test('student references retain enrollment and payer details on reprinted ticket
     $user = prepareReceipts($this);
     DB::table('public.catalogo_recibos')->insert(['id' => 4, 'nombre_recibo' => 'RETIRO DE CONFIRMA', 'cuenta_abono' => '5101', 'precio' => 10]);
     $platform = DB::connection('plataforma');
-    $platform->table('public.student_enrollment')->where('student_id', 501)->update(['seccion' => 'B']);
+    $platform->table('academico.matriculas')->where('student_id', 501)->update(['seccion' => 'B']);
     $platform->table('public.saldo_pagos')->insert(['id_saldo' => 9, 'student_id' => '501', 'syear' => 2025, 'mes' => 9,
         'cuota' => 100, 'pago' => 10, 'saldo' => 90, 'cuota_beca' => 20, 'pago_beca' => 5, 'saldo_beca' => 15,
         'cuota_bienhechor' => 30, 'pago_bienhechor' => 10, 'saldo_bienhechor' => 20]);
@@ -73,8 +73,8 @@ test('student references retain enrollment and payer details on reprinted ticket
     $this->assertDatabaseHas('public.recibos', ['numero_carnet' => '501', 'nombre_cliente' => 'Destinatario de prueba',
         'cuenta_abono' => '5101', 'precio' => 10], 'receipt_legacy');
     $platform->table('public.students')->where('student_id', 501)->update(['first_name' => 'Nombre cambiado']);
-    $platform->table('public.student_enrollment')->where('student_id', 501)->update(['seccion' => 'C']);
-    $platform->table('public.school_gradelevels')->where('id', 1)->update(['title' => 'Grado cambiado']);
+    $platform->table('academico.matriculas')->where('student_id', 501)->update(['seccion' => 'C']);
+    $platform->table('academico.grados')->where('id', 1)->update(['nombre' => 'Grado cambiado']);
     foreach (['501', 'ALUMNO UNO', 'Destinatario'] as $search) {
         $this->getJson(route('libreria.recibos.history', ['q' => $search]))->assertOk()
             ->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $receipt->id)
@@ -762,7 +762,7 @@ test('a uniquely verified academic invoice is selected inside the form and colle
     $data = json_decode($line->data, true, 512, JSON_THROW_ON_ERROR);
     unset($data['student']);
     DB::table('libreria.receipt_lines')->where('id', $line->id)->update(['data' => json_encode($data, JSON_THROW_ON_ERROR)]);
-    DB::connection('plataforma')->table('public.student_enrollment')->where('student_id', 501)->update(['seccion' => 'C']);
+    DB::connection('plataforma')->table('academico.matriculas')->where('student_id', 501)->update(['seccion' => 'C']);
     $older = app(ReceiptTicketService::class)->document(Receipt::query()->findOrFail($result->json('id')));
     expect($older['students'])->toBe([['id' => '501', 'name' => 'Alumno Uno', 'year' => 2025, 'grade' => '1°', 'section' => 'C']]);
     $this->get($result->json('ticketUrl'))->assertOk();
@@ -796,14 +796,15 @@ test('academic accounts respect enrollment grade and specialty and missing mappi
     $platform = DB::connection('plataforma');
     $legacy = DB::connection('receipt_legacy');
     $legacy->table('public.cuentas_cargo_reporte')->insert(['nombre' => '9° cxc', 'llave' => '110201010102']);
-    $platform->table('public.school_gradelevels')->where('id', 1)->update(['title' => '9°']);
+    $platform->table('academico.grados')->where('id', 9)->update(['nombre' => '9°']);
+    $platform->table('academico.matriculas')->update(['grado_id' => 9]);
     $url = route('libreria.recibos.prepare', ['mode' => 'academic_cxc', 'sourceId' => $debt['id'], 'funding' => 'normal']);
     $this->getJson($url)->assertOk()->assertJsonPath('account', '110201010102');
     $legacy->table('public.cuentas_cargo_reporte')->insert(['nombre' => '1° Info cxc', 'llave' => '110204010122']);
-    $platform->table('public.school_gradelevels')->where('id', 1)->update(['title' => '1er. Año']);
-    $platform->table('public.student_enrollment')->update(['especialidad' => 'Desarrollo de Software']);
+    $platform->table('academico.matriculas')->update(['grado_id' => 10]);
+    $platform->table('academico.matriculas')->update(['especialidad_origen_texto' => 'Desarrollo de Software']);
     $this->getJson($url)->assertOk()->assertJsonPath('account', '110204010122');
-    $platform->table('public.student_enrollment')->update(['especialidad' => 'Sin correspondencia']);
+    $platform->table('academico.matriculas')->update(['especialidad_origen_texto' => 'Sin correspondencia']);
     $this->getJson($url)->assertOk()->assertJsonPath('account', null);
     $input = receiptAcademicPayload('academic:'.$debt['id'].':normal');
     $input['invoice'] = ['origin' => 'legacy', 'uuid' => $debt['uuid'], 'confirmed' => true];
