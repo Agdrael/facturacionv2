@@ -14,13 +14,16 @@ class StudentController extends Controller
         $validated = $request->validate([
             'q' => ['nullable', 'string', 'max:100'],
             'page' => ['nullable', 'integer', 'min:1'],
+            'year' => ['nullable', 'integer', 'between:2000,2100'],
         ]);
 
-        return response()->json($tuition->students(trim($validated['q'] ?? ''), (int) ($validated['page'] ?? 1)));
+        return response()->json($tuition->students(trim($validated['q'] ?? ''), (int) ($validated['page'] ?? 1), isset($validated['year']) ? (int) $validated['year'] : null));
     }
 
-    public function show(string $student, TuitionService $tuition): JsonResponse
+    public function show(Request $request, string $student, TuitionService $tuition): JsonResponse
     {
-        return response()->json($tuition->details($student));
+        $validated = $request->validate(['year' => ['nullable', 'integer', 'between:2000,2100']]);
+
+        return response()->json($tuition->details($student, isset($validated['year']) ? (int) $validated['year'] : null));
     }
 }

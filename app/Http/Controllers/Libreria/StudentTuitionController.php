@@ -14,8 +14,9 @@ class StudentTuitionController extends Controller
     {
         $validated = $request->validate([
             'responsable' => ['required', 'string', Rule::in(TuitionService::RESPONSIBLES)],
+            'year' => ['nullable', 'integer', 'between:2000,2100'],
         ]);
 
-        return response()->json($tuition->fees($student, $validated['responsable']));
+        return response()->json($tuition->fees($student, $validated['responsable'], isset($validated['year']) ? (int) $validated['year'] : null));
     }
 }

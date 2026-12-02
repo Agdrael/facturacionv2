@@ -241,6 +241,30 @@ test('explicit funded tuition links allow September October and November while k
     'benefactor' => ['bienhechor', 3000, 1000, 1999],
 ]);
 
+test('next school year enrollment grade products and all pending months are selected dynamically each calendar year', function (int $calendarYear) {
+    $db = prepareTuitionPlatform();
+    $this->travelTo(now('America/El_Salvador')->setDate($calendarYear, 12, 2)->setTime(10, 0));
+    $db->table('school_gradelevels')->insert(['id' => 2, 'title' => 'Segundo año']);
+    $db->table('student_enrollment')->insert(['student_id' => 1001, 'grade_id' => 2, 'syear' => $calendarYear, 'especialidad' => 'General', 'seccion' => 'B']);
+    DB::table('public.catalogo_contabilidad')->insert(['cuenta' => '7201']);
+    DB::table('public.productos')->insert(['id_producto' => 502, 'codigo' => 'COL-NEXT', 'descrip' => 'Cuota siguiente grado',
+        'grupo' => 'COLEGIATURA', 'tipo_prod' => 'S', 'tipo_prec' => 'F', 'iva2' => 'E', 'unidad' => '99', 'c_ing' => '7201', 'p_venta' => 0]);
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 502, 'grado_id' => 2, 'especialidad' => 'general', 'financiamiento' => 'normal', 'concepto' => 'colegiatura']);
+    tuitionBalance($db, ['id_saldo' => 202, 'syear' => $calendarYear, 'mes' => 2, 'saldo' => 70]);
+    $before = $db->table('saldo_pagos')->get()->toJson();
+    authenticateTuitionUser($this);
+
+    $this->getJson(route('libreria.alumnos.index', ['q' => '1001', 'year' => $calendarYear]))->assertOk()->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.schoolYear', $calendarYear)->assertJsonPath('data.0.grade', 'Segundo año')->assertJsonPath('data.0.section', 'B');
+    $this->getJson(route('libreria.alumnos.show', ['student' => '1001', 'year' => $calendarYear]))->assertOk()
+        ->assertJsonPath('student.schoolYear', $calendarYear)->assertJsonPath('student.grade', 'Segundo año');
+    $this->getJson(route('libreria.alumnos.cuotas', ['student' => '1001', 'year' => $calendarYear, 'responsable' => 'custom_275']))->assertOk()
+        ->assertJsonPath('schoolYear', $calendarYear)->assertJsonCount(1, 'fees')->assertJsonPath('fees.0.remaining', 7000)
+        ->assertJsonPath('fees.0.product.id', 502)->assertJsonPath('fees.0.product.incomeAccount', '7201')->assertJsonPath('fees.0.canSelect', true);
+    $this->getJson(route('libreria.alumnos.index', ['q' => '1001', 'year' => $calendarYear + 1]))->assertUnprocessable()->assertJsonValidationErrors('year');
+    expect($db->table('saldo_pagos')->get()->toJson())->toBe($before);
+})->with([2026, 2027]);
+
 test('the student search uses last year enrollment and returns paginated public academic data', function () {
     $db = prepareTuitionPlatform();
     $db->table('students')->insert(['student_id' => 1002, 'first_name' => 'Fuera', 'last_name' => 'Prueba']);

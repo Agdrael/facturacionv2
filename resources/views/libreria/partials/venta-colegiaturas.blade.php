@@ -7,6 +7,15 @@
             <p class="mt-2 text-xs">En pagos normales, las colegiaturas de meses anteriores se atienden en Cuentas por cobrar. Beca y bienhechor pueden incluir meses anteriores.</p>
         </div>
 
+        <div class="grid items-end gap-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4 sm:grid-cols-[14rem_minmax(0,1fr)]">
+            <flux:select label="Año escolar a cobrar" x-model.number="tuitionSchoolYear" x-on:change="changeTuitionSchoolYear()" x-bind:disabled="generating || quoteLoading || !!generated">
+                @foreach ($saleCatalogs['schoolYears'] ?? [] as $schoolYear)
+                    <option value="{{ $schoolYear }}">{{ \App\Services\Libreria\SchoolYear::display($schoolYear) }} · {{ $schoolYear === $saleCatalogs['schoolYear'] ? 'Actual' : 'Próximo año' }}</option>
+                @endforeach
+            </flux:select>
+            <p class="text-xs leading-5 text-zinc-500">Se consultan la matrícula, el grado y las cuotas del año elegido. Para el próximo año puedes cobrar anticipadamente sus cuotas disponibles.</p>
+        </div>
+
         <div x-show="tuitionStudentsInSale.length" x-cloak class="rounded-xl border border-zinc-200 bg-zinc-50 p-3" aria-label="Alumnos con cuotas agregadas">
             <p class="sale-label">Ya agregados a esta venta</p>
             <div class="mt-2 flex flex-wrap gap-2">
@@ -44,7 +53,7 @@
                         </template>
                     </tbody>
                 </table>
-                <p x-show="!tuitionStudentsLoading && !tuitionStudentsError && !tuitionStudents.length" class="px-4 py-10 text-center text-xs text-zinc-500">No se encontraron alumnos con ese nombre o carnet.</p>
+                <p x-show="!tuitionStudentsLoading && !tuitionStudentsError && !tuitionStudents.length" class="px-4 py-10 text-center text-xs text-zinc-500">No se encontraron alumnos con ese nombre o carnet y matrícula para el año escolar seleccionado.</p>
             </div>
             <div class="mt-3 flex items-center justify-between gap-3 text-xs text-zinc-500">
                 <span><span x-text="tuitionTotalStudents"></span> alumnos</span>

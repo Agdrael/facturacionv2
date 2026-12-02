@@ -49,10 +49,27 @@ class TuitionService
         return now()->year - 1;
     }
 
-    /** @return LengthAwarePaginator<int, array<string, mixed>> */
-    public function students(string $search, int $page): LengthAwarePaginator
+    /** @return list<int> */
+    public function availableSchoolYears(): array
     {
-        $students = $this->studentQuery()
+        return [$this->schoolYear(), $this->schoolYear() + 1];
+    }
+
+    public function resolveSchoolYear(?int $year = null): int
+    {
+        $year ??= $this->schoolYear();
+        if (! in_array($year, $this->availableSchoolYears(), true)) {
+            throw ValidationException::withMessages(['year' => 'Selecciona el año escolar actual o el siguiente.']);
+        }
+
+        return $year;
+    }
+
+    /** @return LengthAwarePaginator<int, array<string, mixed>> */
+    public function students(string $search, int $page, ?int $year = null): LengthAwarePaginator
+    {
+        $year = $this->resolveSchoolYear($year);
+        $students = $this->studentQuery($year)
             ->when($search !== '', function (Builder $query) use ($search): void {
                 $query->where(function (Builder $query) use ($search): void {
                     if (ctype_digit($search)) {
@@ -91,9 +108,10 @@ class TuitionService
     }
 
     /** @return array<string, mixed> */
-    public function details(string $studentId): array
+    public function details(string $studentId, ?int $year = null): array
     {
-        $student = $this->studentQuery()->where('students.student_id', $studentId)->firstOrFail();
+        $year = $this->resolveSchoolYear($year);
+        $student = $this->studentQuery($year)->where('students.student_id', $studentId)->firstOrFail();
         $fieldsToLoad = ['student_id'];
         foreach ([...array_values(self::ECONOMIC_RESPONSIBLES), ...array_values(self::CONTACTS)] as $fields) {
             $fieldsToLoad = [...$fieldsToLoad, ...array_values($fields)];
@@ -139,16 +157,17 @@ class TuitionService
             ];
         }
 
-        return ['student' => $this->studentData($student), 'responsibles' => $responsibles, 'schoolYear' => $this->schoolYear()];
+        return ['student' => $this->studentData($student), 'responsibles' => $responsibles, 'schoolYear' => $year];
     }
 
     /** @return array{fees: list<array<string, mixed>>, schoolYear: int} */
-    public function fees(string $studentId, string $responsible): array
+    public function fees(string $studentId, string $responsible, ?int $year = null): array
     {
         if (! in_array($responsible, self::RESPONSIBLES, true)) {
             throw ValidationException::withMessages(['responsable' => 'Selecciona un responsable válido.']);
         }
-        $student = $this->studentQuery()->where('students.student_id', $studentId)->firstOrFail();
+        $year = $this->resolveSchoolYear($year);
+        $student = $this->studentQuery($year)->where('students.student_id', $studentId)->firstOrFail();
         $funding = match ($responsible) {
             'beca' => 'beca',
             'bienhechor' => 'bienhechor',
@@ -159,8 +178,8 @@ class TuitionService
             'bienhechor' => ['cuota_bienhechor', 'pago_bienhechor', 'saldo_bienhechor'],
             default => ['cuota', 'pago', 'saldo'],
         };
-        $query = SaldoPago::query()->where('student_id', $studentId)->where('syear', $this->schoolYear());
-        if ($funding === 'normal') {
+        $query = SaldoPago::query()->where('student_id', $studentId)->where('syear', $year);
+        if ($funding === 'normal' && $year === $this->schoolYear()) {
             $query->where(function (Builder $query): void {
                 $query->whereNotBetween('mes', [2, 11])->orWhere('mes', '>=', now()->month);
             });
@@ -177,7 +196,7 @@ class TuitionService
         $products = $this->products->forStudent((int) $student->getAttribute('grade_id'), (string) $student->getAttribute('especialidad'), $funding);
         $fees = $query->orderBy('mes')->orderBy('id_saldo')
             ->get(['id_saldo', 'mes', 'codigo_barra', $quota, $paid, $balance])
-            ->map(function (SaldoPago $row) use ($funding, $quota, $paid, $balance, $products): array {
+            ->map(function (SaldoPago $row) use ($funding, $quota, $paid, $balance, $products, $year): array {
                 $month = (int) $row->getAttribute('mes');
                 $id = (string) $row->getKey();
                 $concept = match (true) {
@@ -194,7 +213,7 @@ class TuitionService
                     'paid' => $this->cents($row->getAttribute($paid)),
                     'remaining' => max(0, $this->cents($row->getAttribute($balance))),
                     'month' => $month,
-                    'schoolYear' => $this->schoolYear(),
+                    'schoolYear' => $year,
                     'fundingType' => $funding,
                     'product' => $configuration['product'],
                     'configurationError' => $configuration['error'],
@@ -202,17 +221,17 @@ class TuitionService
                 ];
             })->values()->all();
 
-        return ['fees' => array_values($fees), 'schoolYear' => $this->schoolYear()];
+        return ['fees' => array_values($fees), 'schoolYear' => $year];
     }
 
     /** @return Builder<Estudiante> */
-    private function studentQuery(): Builder
+    private function studentQuery(int $year): Builder
     {
         return Estudiante::query()
             ->join((new RolEstudiante)->getTable().' as enrollment', 'enrollment.student_id', '=', 'students.student_id')
             ->join((new GradoEstudiante)->getTable().' as grade', 'grade.id', '=', 'enrollment.grade_id')
-            ->where('enrollment.syear', $this->schoolYear())
-            ->select(['students.student_id', 'students.first_name', 'students.middle_name', 'students.last_name', 'enrollment.grade_id', 'enrollment.especialidad', 'enrollment.seccion', 'grade.title']);
+            ->where('enrollment.syear', $year)
+            ->select(['students.student_id', 'students.first_name', 'students.middle_name', 'students.last_name', 'enrollment.grade_id', 'enrollment.especialidad', 'enrollment.seccion', 'enrollment.syear as school_year', 'grade.title']);
     }
 
     /** @return array<string, mixed> */
@@ -229,7 +248,7 @@ class TuitionService
             'grade' => (string) $student->getAttribute('title'),
             'specialty' => (string) $student->getAttribute('especialidad'),
             'section' => (string) $student->getAttribute('seccion'),
-            'schoolYear' => $this->schoolYear(),
+            'schoolYear' => (int) $student->getAttribute('school_year'),
         ];
     }
 

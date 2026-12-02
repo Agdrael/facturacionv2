@@ -1,8 +1,9 @@
 import { displaySchoolYear } from './school-year.js';
 
-export function createTuitionState() {
+export function createTuitionState(options = {}) {
     return {
         displaySchoolYear,
+        tuitionSchoolYear: options.schoolYear ?? null,
         tuitionStudents: [],
         tuitionResponsibleTypes: [],
         tuitionStudent: null,
@@ -93,6 +94,7 @@ export function createTuitionState() {
             this.tuitionStudents = [];
             try {
                 const query = new URLSearchParams({ q: this.tuitionStudentSearch.trim(), page });
+                if (this.tuitionSchoolYear !== null) query.set('year', this.tuitionSchoolYear);
                 const data = await this.tuitionRequest(`${this.saleCatalogs.studentSearchUrl}?${query}`);
                 if (sequence !== this.tuitionSearchSequence) return;
                 this.tuitionStudents = data.data;
@@ -118,6 +120,11 @@ export function createTuitionState() {
             if (this.tuitionChoosingStudent) await this.searchTuitionStudents();
         },
 
+        async changeTuitionSchoolYear() {
+            this.resetTuition();
+            await this.searchTuitionStudents();
+        },
+
         async chooseAnotherTuitionStudent() {
             this.tuitionChoosingStudent = true;
             this.tuitionStudentSearch = '';
@@ -138,7 +145,8 @@ export function createTuitionState() {
             this.tuitionStudentLoading = true;
             this.tuitionStudentError = '';
             try {
-                const data = await this.tuitionRequest(`${this.saleCatalogs.studentSearchUrl}/${encodeURIComponent(student.id)}`);
+                const query = this.tuitionSchoolYear === null ? '' : `?${new URLSearchParams({ year: this.tuitionSchoolYear })}`;
+                const data = await this.tuitionRequest(`${this.saleCatalogs.studentSearchUrl}/${encodeURIComponent(student.id)}${query}`);
                 if (sequence !== this.tuitionStudentSequence) return;
                 this.tuitionStudent = data.student;
                 this.tuitionResponsibleTypes = data.responsibles;
@@ -159,6 +167,7 @@ export function createTuitionState() {
             this.tuitionFeesLoading = true;
             try {
                 const query = new URLSearchParams({ responsable: this.tuitionResponsibleType });
+                if (this.tuitionSchoolYear !== null) query.set('year', this.tuitionSchoolYear);
                 const data = await this.tuitionRequest(`${this.saleCatalogs.studentSearchUrl}/${encodeURIComponent(this.tuitionStudent.id)}/cuotas?${query}`);
                 if (sequence !== this.tuitionFeesSequence) return;
                 this.tuitionFees = data.fees;
@@ -193,7 +202,7 @@ export function createTuitionState() {
                     id: this.tuitionFeeKey(fee),
                     productId: fee.product.id,
                     code: fee.product.code,
-                    name: fee.name,
+                    name: fee.name + (fee.schoolYear ? ` · ${displaySchoolYear(fee.schoolYear)}` : ''),
                     category: 'colegiaturas',
                     price: fee.remaining,
                     taxable: fee.product.taxType === 'A',

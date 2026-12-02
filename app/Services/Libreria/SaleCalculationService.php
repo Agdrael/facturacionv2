@@ -31,8 +31,9 @@ class SaleCalculationService
             $price = (string) $product->getAttribute('p_venta');
             $quantity = (string) $item['quantity'];
             if ($academic !== null) {
-                $cacheKey = $academic['studentId'].':'.$academic['responsibleType'];
-                $feeCache[$cacheKey] ??= $this->tuition->fees((string) $academic['studentId'], (string) $academic['responsibleType'])['fees'];
+                $year = $this->tuition->resolveSchoolYear(isset($academic['schoolYear']) ? (int) $academic['schoolYear'] : null);
+                $cacheKey = $academic['studentId'].':'.$academic['responsibleType'].':'.$year;
+                $feeCache[$cacheKey] ??= $this->tuition->fees((string) $academic['studentId'], (string) $academic['responsibleType'], $year)['fees'];
                 $fee = collect($feeCache[$cacheKey])->first(fn (array $fee): bool => $fee['balanceId'] === (string) $academic['balanceId'] && $fee['fundingType'] === $academic['fundingType']);
                 if ($fee === null || ! $fee['canSelect'] || $fee['remaining'] <= 0 || $fee['product']['id'] !== (int) $item['productId'] || ! BigDecimal::of($quantity)->isEqualTo(1)) {
                     throw ValidationException::withMessages(['items.'.$index => 'La cuota cambió o ya no está disponible. Vuelve a seleccionarla.']);
@@ -46,7 +47,7 @@ class SaleCalculationService
                     throw ValidationException::withMessages(['items.'.$index => 'Esta cuota ya está vinculada a un DTE generado.']);
                 }
                 $price = (string) BigDecimal::of((string) $fee['remaining'])->dividedBy(100, 2);
-                $name = $fee['name'].' · Carnet '.$academic['studentId'];
+                $name = $fee['name'].' · Año escolar '.SchoolYear::display($academic['schoolYear']).' · Carnet '.$academic['studentId'];
             } else {
                 $error = SaleProductCatalogService::configurationError($product);
                 if ($error !== null) {

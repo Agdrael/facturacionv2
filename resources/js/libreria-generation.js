@@ -19,7 +19,8 @@ export function createGenerationState() {
                 client: Object.fromEntries(clientKeys.map(key => [key, this.client[key] ?? null])),
                 observation: this.observation, operation: String(this.operation), installments: this.installments, term: this.term,
                 items: this.items.map(item => ({ productId: item.productId, quantity: String(item.quantity), netPrice: item.netPrice ?? null, discount: item.discount || 0,
-                    tuition: item.tuition ? Object.fromEntries(['studentId', 'balanceId', 'fundingType', 'responsibleType'].map(key => [key, String(item.tuition[key])])) : null })),
+                    tuition: item.tuition ? { ...Object.fromEntries(['studentId', 'balanceId', 'fundingType', 'responsibleType'].map(key => [key, String(item.tuition[key])])),
+                        ...(item.tuition.schoolYear == null ? {} : { schoolYear: String(item.tuition.schoolYear) }) } : null })),
             };
         },
 

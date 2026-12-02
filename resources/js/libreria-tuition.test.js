@@ -23,6 +23,47 @@ function prepareSale(options = {}) {
     return sale;
 }
 
+test('choosing the next school year sends its period to every lookup and preserves it in the generation payload', async () => {
+    const sale = prepareSale({ schoolYear: 2025, schoolYears: [2025, 2026] });
+    const originalRequest = sale.tuitionRequest; const urls = [];
+    sale.tuitionRequest = async url => {
+        const parsed = new URL(url, 'https://example.test'); urls.push(parsed);
+        assert.equal(parsed.searchParams.get('year'), '2026');
+        const result = await originalRequest(url);
+        if (result.student) result.student.schoolYear = 2026;
+        if (result.fees) result.fees.forEach(fee => { fee.schoolYear = 2026; });
+        return result;
+    };
+    assert.equal(sale.tuitionSchoolYear, 2025);
+    sale.tuitionSchoolYear = 2026;
+    await sale.changeTuitionSchoolYear();
+    assert.equal(sale.tuitionStudent, null);
+    await sale.selectTuitionStudent(sale.tuitionStudents[0]);
+    sale.tuitionResponsibleType = 'beca';
+    await sale.loadTuitionFees();
+    sale.tuitionSelectedFeeIds = ['partial'];
+    sale.confirmTuitionFees();
+    assert.equal(urls.length, 3);
+    assert.equal(sale.items[0].tuition.schoolYear, 2026);
+    assert.match(sale.items[0].name, /2027/);
+    assert.equal(sale.generationBase().items[0].tuition.schoolYear, '2026');
+});
+
+test('switching school years discards the previous years pending search and selected student', async () => {
+    const sale = prepareSale({ schoolYear: 2025 }); const pending = [];
+    sale.tuitionStudent = student(); sale.tuitionFees = [{ id: 'old' }]; sale.tuitionSelectedFeeIds = ['old'];
+    sale.tuitionRequest = url => new Promise(resolve => pending.push({ url, resolve }));
+    const oldSearch = sale.searchTuitionStudents();
+    sale.tuitionSchoolYear = 2026;
+    const newSearch = sale.changeTuitionSchoolYear();
+    pending[1].resolve({ data: [{ id: 'future' }], current_page: 1, last_page: 1, total: 1 }); await newSearch;
+    pending[0].resolve({ data: [{ id: 'past' }], current_page: 1, last_page: 1, total: 1 }); await oldSearch;
+    assert.equal(sale.tuitionStudents[0].id, 'future');
+    assert.equal(sale.tuitionStudent, null);
+    assert.deepEqual(sale.tuitionFees, []);
+    assert.deepEqual(sale.tuitionSelectedFeeIds, []);
+});
+
 function student() {
     return {
         id: 'student-test',

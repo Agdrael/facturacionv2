@@ -8,12 +8,13 @@ use App\Models\Libreria\CashSession;
 use App\Models\Libreria\Cliente;
 use App\Services\Libreria\CashRegisterService;
 use App\Services\Libreria\SaleCatalogService;
+use App\Services\Libreria\TuitionService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
 
 class SaleController extends Controller
 {
-    public function __invoke(Request $request, SaleCatalogService $catalogs): View
+    public function __invoke(Request $request, SaleCatalogService $catalogs, TuitionService $tuition): View
     {
         if (! $request->user()->can('libreria.ventas.crear')) {
             return view('libreria.historial', ['saleCatalogs' => ['historyUrl' => route('libreria.ventas.history')]]);
@@ -39,6 +40,8 @@ class SaleController extends Controller
             'historyUrl' => route('libreria.ventas.history'),
             'dteEnvironment' => config('services.factec.environment', '00'),
             'studentSearchUrl' => route('libreria.alumnos.index'),
+            'schoolYear' => $tuition->schoolYear(),
+            'schoolYears' => $tuition->availableSchoolYears(),
         ]]);
     }
 }

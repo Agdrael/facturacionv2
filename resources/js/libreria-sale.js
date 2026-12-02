@@ -609,7 +609,7 @@ export function createSaleWorkspace(options = {}) {
     };
 
     Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createGenerationState()));
-    return Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createTuitionState()));
+    return Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createTuitionState(options)));
 }
 
 document.addEventListener('alpine:init', () => {

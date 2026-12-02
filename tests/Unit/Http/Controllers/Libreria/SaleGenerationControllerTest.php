@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\User;
+use App\Services\Libreria\AcademicPaymentService;
 use App\Services\Libreria\SaleTicketService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -249,6 +250,42 @@ test('variable prices and sequential discounts are recalculated on the server', 
     $this->postJson(route('libreria.ventas.store'), $input)->assertCreated();
     $this->assertDatabaseHas('libreria.venta_detalles', ['valor_unitario' => 20, 'valor_descuento' => 14.5]);
     $this->assertDatabaseHas('public.productos', ['p_venta' => 10]);
+});
+
+test('a next year sale validates and settles only the selected years balance and refuses a forged period', function () {
+    prepareDteGeneration($this);
+    prepareAcademicGeneration();
+    $this->travelTo(now('America/El_Salvador')->setDate(2026, 12, 2)->setTime(10, 0));
+    config(['services.factec.environment' => '01']);
+    $platform = DB::connection('plataforma');
+    $platform->table('student_enrollment')->insert(['student_id' => 101, 'syear' => 2026, 'grade_id' => 1, 'especialidad' => '', 'seccion' => 'B']);
+    $platform->table('saldo_pagos')->insert(['id_saldo' => 201, 'student_id' => 101, 'syear' => 2026, 'mes' => 2, 'cuota' => 70, 'pago' => 0, 'saldo' => 70]);
+    $input = dteSalePayload();
+    $input['document']['date'] = '2026-12-02';
+    $input['items'] = [['productId' => 2, 'quantity' => '1', 'tuition' => ['studentId' => '101', 'balanceId' => '201',
+        'fundingType' => 'normal', 'responsibleType' => 'clientes_varios', 'schoolYear' => 2027]]];
+    $input['total'] = '70.00';
+    $input['payments'][0]['amount'] = '70.00';
+    $this->postJson(route('libreria.ventas.store'), $input)->assertUnprocessable()->assertJsonValidationErrors('year');
+    $input['items'][0]['tuition']['schoolYear'] = 2025;
+    $this->postJson(route('libreria.ventas.store'), $input)->assertUnprocessable()->assertJsonValidationErrors('items.0');
+    $this->assertDatabaseCount('libreria.ventas', 0);
+    $input['items'][0]['tuition']['schoolYear'] = 2026;
+
+    $result = $this->postJson(route('libreria.ventas.store'), $input)->assertCreated();
+
+    $this->assertDatabaseHas('libreria.venta_cuotas', ['saldo_id' => 201, 'anio' => 2026, 'mes' => 2, 'monto' => 70]);
+    $journal = DB::table('libreria.venta_dtes')->where('id', $result->json('id'))->first();
+    expect(json_decode($journal->documento, true)['cuerpoDocumento'][0]['descripcion'])->toContain('Año escolar 2027');
+    DB::table('libreria.venta_dtes')->where('id', $journal->id)->update(['transmision_estado' => 'ACEPTADO', 'sello_recepcion' => 'SEAL']);
+    $journal = DB::table('libreria.venta_dtes')->where('id', $journal->id)->first();
+    app(AcademicPaymentService::class)->apply($journal);
+    app(AcademicPaymentService::class)->apply($journal);
+    $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 201, 'syear' => 2026, 'saldo' => 0, 'pago' => 70], 'plataforma');
+    $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 101, 'syear' => 2025, 'saldo' => 50, 'pago' => 0], 'plataforma');
+    $this->assertDatabaseHas('detalle_pagos', ['student_id' => 101, 'syear' => 2026, 'mes_pagado' => 2, 'monto' => 70], 'plataforma');
+    $this->assertDatabaseCount('detalle_pagos', 1, 'plataforma');
+    Http::assertNothingSent();
 });
 
 test('different students and funding types share one DTE using authoritative balances and source references', function () {
