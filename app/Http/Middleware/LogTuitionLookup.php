@@ -37,9 +37,11 @@ class LogTuitionLookup
             $details = [
                 'status' => $response->getStatusCode(),
                 'returned_year' => $payload['schoolYear'] ?? $payload['student']['schoolYear'] ?? null,
+                'enrollment_year' => $payload['student']['enrollmentSchoolYear'] ?? null,
                 'total' => $payload['total'] ?? null,
                 'students' => array_map(fn (array $student): array => [
                     'id' => $student['id'] ?? null, 'year' => $student['schoolYear'] ?? null,
+                    'enrollment_year' => $student['enrollmentSchoolYear'] ?? null,
                 ], $payload['data'] ?? []),
                 'fees' => array_map(fn (array $fee): array => array_intersect_key($fee, array_flip([
                     'balanceId', 'schoolYear', 'month', 'fundingType', 'quota', 'paid', 'remaining', 'canSelect', 'configurationError',

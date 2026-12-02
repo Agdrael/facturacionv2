@@ -13,7 +13,7 @@
                     <option value="{{ $schoolYear }}">{{ \App\Services\Libreria\SchoolYear::display($schoolYear) }} · {{ $schoolYear === $saleCatalogs['schoolYear'] ? 'Actual' : 'Próximo año' }}</option>
                 @endforeach
             </flux:select>
-            <p class="text-xs leading-5 text-zinc-500">Se consultan la matrícula, el grado y las cuotas del año elegido. Para el próximo año puedes cobrar anticipadamente sus cuotas disponibles.</p>
+            <p class="text-xs leading-5 text-zinc-500">Se consultan las cuotas del año elegido. El grado, la sección y la especialidad provienen del último registro académico disponible.</p>
         </div>
 
         <div x-show="tuitionStudentsInSale.length" x-cloak class="rounded-xl border border-zinc-200 bg-zinc-50 p-3" aria-label="Alumnos con cuotas agregadas">
@@ -53,7 +53,7 @@
                         </template>
                     </tbody>
                 </table>
-                <p x-show="!tuitionStudentsLoading && !tuitionStudentsError && !tuitionStudents.length" class="px-4 py-10 text-center text-xs text-zinc-500">No se encontraron alumnos con ese nombre o carnet y matrícula para el año escolar seleccionado.</p>
+                <p x-show="!tuitionStudentsLoading && !tuitionStudentsError && !tuitionStudents.length" class="px-4 py-10 text-center text-xs text-zinc-500">No se encontraron alumnos con ese nombre o carnet y cuotas registradas para el año escolar seleccionado.</p>
             </div>
             <div class="mt-3 flex items-center justify-between gap-3 text-xs text-zinc-500">
                 <span><span x-text="tuitionTotalStudents"></span> alumnos</span>

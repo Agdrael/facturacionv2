@@ -272,6 +272,46 @@ test('next school year enrollment grade products and all pending months are sele
     expect($db->table('saldo_pagos')->get()->toJson())->toBe($before);
 })->with([2026, 2027]);
 
+test('next year tuition uses its own balances with the last recorded academic data without a new enrollment', function (int $year) {
+    $db = prepareTuitionPlatform();
+    $this->travelTo(now()->setDate($year, 12, 2));
+    $db->table('school_gradelevels')->insert(['id' => 2, 'title' => 'Grado anterior']);
+    $db->table('student_enrollment')->insert(['student_id' => 1001, 'grade_id' => 2, 'syear' => 2024, 'especialidad' => 'Anterior', 'seccion' => 'Z']);
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 1, 'especialidad' => 'general', 'financiamiento' => 'normal', 'concepto' => 'matricula']);
+    tuitionBalance($db, ['id_saldo' => 100, 'syear' => 2025, 'cuota' => 448.50, 'pago' => 448.50, 'saldo' => 0]);
+    tuitionBalance($db, ['id_saldo' => 201, 'syear' => $year, 'cuota' => 488.50, 'pago' => 0, 'saldo' => 488.50]);
+    tuitionBalance($db, ['id_saldo' => 202, 'syear' => $year, 'mes' => 2, 'cuota' => 142, 'pago' => 0, 'saldo' => 142]);
+    $before = $db->table('saldo_pagos')->get()->toJson();
+    authenticateTuitionUser($this);
+
+    $this->getJson(route('libreria.alumnos.index', ['q' => '1001', 'year' => $year]))->assertOk()
+        ->assertJsonPath('total', 1)->assertJsonPath('data.0.schoolYear', $year)->assertJsonPath('data.0.enrollmentSchoolYear', 2025);
+    $this->getJson(route('libreria.alumnos.show', ['student' => 1001, 'year' => $year]))->assertOk()
+        ->assertJsonPath('student.grade', 'Primer año')->assertJsonPath('student.section', 'A')
+        ->assertJsonPath('student.specialty', 'General')->assertJsonPath('student.schoolYear', $year)
+        ->assertJsonPath('student.enrollmentSchoolYear', 2025)->assertJsonPath('responsibles.0.billing.name', 'Responsable uno');
+    $this->getJson(route('libreria.alumnos.cuotas', ['student' => 1001, 'year' => $year, 'responsable' => 'custom_275']))->assertOk()
+        ->assertJsonPath('schoolYear', $year)->assertJsonCount(2, 'fees')
+        ->assertJsonPath('fees.0.balanceId', '201')->assertJsonPath('fees.0.quota', 48850)
+        ->assertJsonPath('fees.0.paid', 0)->assertJsonPath('fees.0.remaining', 48850)
+        ->assertJsonPath('fees.0.product.id', 501)->assertJsonPath('fees.0.canSelect', true);
+
+    expect($db->table('saldo_pagos')->get()->toJson())->toBe($before);
+})->with([2026, 2027]);
+
+test('students with balances remain visible without academic metadata but cannot use an unconfigured product', function () {
+    $db = prepareTuitionPlatform();
+    $db->table('student_enrollment')->delete();
+    tuitionBalance($db);
+    authenticateTuitionUser($this);
+
+    $this->getJson(route('libreria.alumnos.index', ['q' => '1001']))->assertOk()
+        ->assertJsonPath('total', 1)->assertJsonPath('data.0.enrollmentSchoolYear', null);
+    $this->getJson(route('libreria.alumnos.cuotas', ['student' => 1001, 'responsable' => 'custom_275']))->assertOk()
+        ->assertJsonPath('fees.0.remaining', 8000)->assertJsonPath('fees.0.canSelect', false)
+        ->assertJsonPath('fees.0.product', null);
+});
+
 test('academic lookup logs identify requested and returned years without exposing billing contacts', function (string $route, array $parameters) {
     $db = prepareTuitionPlatform();
     tuitionBalance($db);
@@ -289,7 +329,7 @@ test('academic lookup logs identify requested and returned years without exposin
     expect($context['status'])->toBe(200);
     expect(json_encode($records))->not->toContain('01234567-8', 'uno@example.test', 'dos@example.test', 'Dirección padre');
     if ($route === 'libreria.alumnos.index') {
-        expect($context['students'])->toBe([['id' => '1001', 'year' => 2025]]);
+        expect($context['students'])->toBe([['id' => '1001', 'year' => 2025, 'enrollment_year' => 2025]]);
     } else {
         expect($context['returned_year'])->toBe(2025);
     }
@@ -324,8 +364,9 @@ test('academic lookup logs retain empty results and failed requests', function (
     'invalid year' => ['libreria.alumnos.index', ['q' => '1001', 'year' => 2028], 422],
 ]);
 
-test('the student search uses last year enrollment and returns paginated public academic data', function () {
+test('the student search requires balances in the selected year and returns the latest academic data', function () {
     $db = prepareTuitionPlatform();
+    tuitionBalance($db);
     $db->table('students')->insert(['student_id' => 1002, 'first_name' => 'Fuera', 'last_name' => 'Prueba']);
     $db->table('student_enrollment')->insert(['student_id' => 1002, 'grade_id' => 1, 'syear' => 2024]);
     authenticateTuitionUser($this);
@@ -343,6 +384,7 @@ test('the student search uses last year enrollment and returns paginated public 
 
 test('student name searches ignore accents and case across name parts while preserving the original names', function (string $search, array $expectedIds) {
     $db = prepareTuitionPlatform();
+    tuitionBalance($db);
     foreach ([
         ['student_id' => 1002, 'first_name' => 'Josue', 'middle_name' => null, 'last_name' => 'Peña'],
         ['student_id' => 1003, 'first_name' => 'Jósue', 'middle_name' => 'Ángel', 'last_name' => 'Peña'],
@@ -352,6 +394,7 @@ test('student name searches ignore accents and case across name parts while pres
     ] as $student) {
         $db->table('students')->insert($student);
         $db->table('student_enrollment')->insert(['student_id' => $student['student_id'], 'grade_id' => 1, 'syear' => 2025]);
+        tuitionBalance($db, ['id_saldo' => $student['student_id'], 'student_id' => $student['student_id']]);
     }
     authenticateTuitionUser($this);
 
@@ -370,7 +413,8 @@ test('student name searches ignore accents and case across name parts while pres
 ]);
 
 test('all three billing responsible slots use their explicit role and document type rather than their position', function () {
-    prepareTuitionPlatform();
+    $db = prepareTuitionPlatform();
+    tuitionBalance($db);
     authenticateTuitionUser($this);
 
     $this->getJson(route('libreria.alumnos.show', 1001))->assertOk()->assertJsonCount(6, 'responsibles')
@@ -390,6 +434,7 @@ test('all three billing responsible slots use their explicit role and document t
 
 test('unmapped family roles do not borrow another persons contact and missing billing uses clientes varios', function () {
     $db = prepareTuitionPlatform();
+    tuitionBalance($db);
     $db->table('students')->where('student_id', 1001)->update([
         'custom_53' => 'Padrastro', 'custom_275' => null, 'custom_276' => null, 'custom_277' => null,
     ]);
@@ -472,6 +517,7 @@ test('the billing cutoff advances with the calendar month while matricula and ot
 
 test('students without assigned economic responsibles keep clientes varios available without empty family options', function () {
     $db = prepareTuitionPlatform();
+    tuitionBalance($db);
     $db->table('students')->where('student_id', 1001)->update([
         'custom_53' => null, 'custom_275' => null, 'custom_299' => null, 'custom_300' => null, 'custom_303' => null, 'custom_304' => null,
     ]);

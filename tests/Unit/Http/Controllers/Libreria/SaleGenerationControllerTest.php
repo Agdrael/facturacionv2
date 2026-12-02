@@ -252,13 +252,12 @@ test('variable prices and sequential discounts are recalculated on the server', 
     $this->assertDatabaseHas('public.productos', ['p_venta' => 10]);
 });
 
-test('a next year sale validates and settles only the selected years balance and refuses a forged period', function () {
+test('a next year sale without a new enrollment settles only the selected years balance and refuses a forged period', function () {
     prepareDteGeneration($this);
     prepareAcademicGeneration();
     $this->travelTo(now('America/El_Salvador')->setDate(2026, 12, 2)->setTime(10, 0));
     config(['services.factec.environment' => '01']);
     $platform = DB::connection('plataforma');
-    $platform->table('student_enrollment')->insert(['student_id' => 101, 'syear' => 2026, 'grade_id' => 1, 'especialidad' => '', 'seccion' => 'B']);
     $platform->table('saldo_pagos')->insert(['id_saldo' => 201, 'student_id' => 101, 'syear' => 2026, 'mes' => 2, 'cuota' => 70, 'pago' => 0, 'saldo' => 70]);
     $input = dteSalePayload();
     $input['document']['date'] = '2026-12-02';

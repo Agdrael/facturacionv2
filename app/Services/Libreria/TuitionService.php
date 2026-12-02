@@ -7,6 +7,7 @@ use App\Models\Plataforma\GradoEstudiante;
 use App\Models\Plataforma\RolEstudiante;
 use App\Models\Plataforma\SaldoPago;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\JoinClause;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -228,10 +229,14 @@ class TuitionService
     private function studentQuery(int $year): Builder
     {
         return Estudiante::query()
-            ->join((new RolEstudiante)->getTable().' as enrollment', 'enrollment.student_id', '=', 'students.student_id')
-            ->join((new GradoEstudiante)->getTable().' as grade', 'grade.id', '=', 'enrollment.grade_id')
-            ->where('enrollment.syear', $year)
-            ->select(['students.student_id', 'students.first_name', 'students.middle_name', 'students.last_name', 'enrollment.grade_id', 'enrollment.especialidad', 'enrollment.seccion', 'enrollment.syear as school_year', 'grade.title']);
+            ->whereIn('students.student_id', SaldoPago::query()->select('student_id')->where('syear', $year))
+            ->leftJoin((new RolEstudiante)->getTable().' as enrollment', function (JoinClause $join): void {
+                $join->on('enrollment.student_id', '=', 'students.student_id')
+                    ->where('enrollment.syear', '=', RolEstudiante::query()->selectRaw('MAX(syear)')->whereColumn('student_id', 'students.student_id'));
+            })
+            ->leftJoin((new GradoEstudiante)->getTable().' as grade', 'grade.id', '=', 'enrollment.grade_id')
+            ->select(['students.student_id', 'students.first_name', 'students.middle_name', 'students.last_name', 'enrollment.grade_id', 'enrollment.especialidad', 'enrollment.seccion', 'enrollment.syear as enrollment_year', 'grade.title'])
+            ->selectRaw('? as school_year', [$year]);
     }
 
     /** @return array<string, mixed> */
@@ -249,6 +254,7 @@ class TuitionService
             'specialty' => (string) $student->getAttribute('especialidad'),
             'section' => (string) $student->getAttribute('seccion'),
             'schoolYear' => (int) $student->getAttribute('school_year'),
+            'enrollmentSchoolYear' => $student->getAttribute('enrollment_year') !== null ? (int) $student->getAttribute('enrollment_year') : null,
         ];
     }
 
