@@ -15,7 +15,7 @@
                     <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
                         {{ __('Inicio') }}
                     </flux:sidebar.item>
-                    @canany(['libreria.ventas.ver', 'libreria.cajas.ver', 'libreria.recibos.ver'])
+                    @canany(['libreria.ventas.ver', 'libreria.cajas.ver', 'libreria.recibos.ver', 'libreria.reportes.ventas', 'libreria.reportes.recibos'])
                     <flux:sidebar.group heading="Librería" icon="book-open" expandable :expanded="request()->routeIs('libreria.*')">
                         @can('libreria.ventas.ver')
                             <flux:sidebar.item :href="route('libreria.venta')" :current="request()->routeIs('libreria.venta')" wire:navigate>Venta</flux:sidebar.item>
@@ -26,13 +26,19 @@
                         @if (config('receipts.enabled'))
                             @can('libreria.recibos.ver')<flux:sidebar.item :href="route('libreria.recibos.index')" :current="request()->routeIs('libreria.recibos.*')" wire:navigate>Recibos</flux:sidebar.item>@endcan
                         @endif
+                        @canany(['libreria.reportes.ventas', 'libreria.reportes.recibos'])
+                            <flux:sidebar.item :href="route('libreria.reportes.index')" :current="request()->routeIs('libreria.reportes.*')" wire:navigate>Reportes</flux:sidebar.item>
+                        @endcanany
                     </flux:sidebar.group>
                     @endcanany
-                    @canany(array_values(array_filter(array_keys(config('permissions.catalog')), fn ($code) => str_starts_with($code, 'contaduria.') && str_ends_with($code, '.ver'))))
+                    @canany([...array_values(array_filter(array_keys(config('permissions.catalog')), fn ($code) => str_starts_with($code, 'contaduria.') && str_ends_with($code, '.ver'))), 'contaduria.reportes.ventas', 'contaduria.reportes.recibos'])
 <flux:sidebar.group heading="Contaduría" icon="calculator" expandable :expanded="request()->routeIs('contaduria.*')">
-                        <flux:sidebar.item :href="route('contaduria.catalogos')" :current="request()->routeIs('contaduria.catalogos*', 'contaduria.contadores.*')" wire:navigate>
-                            Catálogos
-                        </flux:sidebar.item>
+                        @canany(array_values(array_filter(array_keys(config('permissions.catalog')), fn ($code) => str_starts_with($code, 'contaduria.') && str_ends_with($code, '.ver'))))
+                            <flux:sidebar.item :href="route('contaduria.catalogos')" :current="request()->routeIs('contaduria.catalogos*', 'contaduria.contadores.*')" wire:navigate>Catálogos</flux:sidebar.item>
+                        @endcanany
+                        @canany(['contaduria.reportes.ventas', 'contaduria.reportes.recibos'])
+                            <flux:sidebar.item :href="route('contaduria.reportes.index')" :current="request()->routeIs('contaduria.reportes.*')" wire:navigate>Reportes</flux:sidebar.item>
+                        @endcanany
                     </flux:sidebar.group>
 @endcanany
                 </flux:sidebar.group>

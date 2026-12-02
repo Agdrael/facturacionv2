@@ -18,5 +18,6 @@ class DatabaseSeeder extends Seeder
         $this->call(CashControlSeeder::class);
         $this->call(ReceiptControlSeeder::class);
         $this->call(RegistrationControlSeeder::class);
+        $this->call(ReportControlSeeder::class);
     }
 }

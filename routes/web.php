@@ -21,6 +21,7 @@ use App\Http\Controllers\Libreria\SaleStockController;
 use App\Http\Controllers\Libreria\SaleTicketController;
 use App\Http\Controllers\Libreria\StudentController;
 use App\Http\Controllers\Libreria\StudentTuitionController;
+use App\Http\Controllers\Reports\ReportController;
 use App\Http\Middleware\AuthorizeCatalogAction;
 use App\Http\Middleware\EnsureUserHasRoles;
 use App\Http\Middleware\EnsureUserIsEmpleado;
@@ -46,6 +47,12 @@ Route::middleware([
     ResolvePuntoVentaById::class,
 ])->group(function () {
     Route::livewire('dashboard', 'pages::dashboard')->name('dashboard');
+    foreach (['libreria', 'contaduria'] as $area) {
+        Route::get($area.'/reportes', [ReportController::class, 'index'])->defaults('area', $area)
+            ->name($area.'.reportes.index');
+        Route::get($area.'/reportes/{kind}/descargar', [ReportController::class, 'download'])->where('kind', 'ventas|recibos')
+            ->defaults('area', $area)->name($area.'.reportes.download');
+    }
     Route::get('libreria/cajas/integracion-v1/{register}', [LegacyCashBridgeController::class, 'show'])
         ->where('register', 'P00[123]')->middleware('can:libreria.arqueos.revisar')->name('libreria.cajas.legacy.show');
     Route::post('libreria/cajas/integracion-v1/{register}', [LegacyCashBridgeController::class, 'confirm'])

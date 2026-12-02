@@ -31,7 +31,7 @@ class AccessControlService
                 } elseif ($code === 'registro') {
                     $codes = array_values(array_filter($codes, fn (string $permission): bool => str_starts_with($permission, 'registro.solicitudes.') && $permission !== 'registro.solicitudes.ver_todas'));
                 }
-                $codes = array_values(array_unique([...$codes, ...config('cash.role_permissions.'.$code, []), ...array_map(fn ($action) => 'libreria.recibos.'.$action, config('receipts.role_permissions.'.$code, []))]));
+                $codes = array_values(array_unique([...$codes, ...config('cash.role_permissions.'.$code, []), ...config('reports.role_permissions.'.$code, []), ...array_map(fn ($action) => 'libreria.recibos.'.$action, config('receipts.role_permissions.'.$code, []))]));
                 $role->permissions()->sync(Permission::query()->whereIn('code', $codes)->pluck('id')->all());
             }
         });

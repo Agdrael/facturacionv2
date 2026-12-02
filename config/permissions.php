@@ -1,6 +1,11 @@
 <?php
 
 $catalog = [];
+foreach (['libreria' => 'Librería', 'contaduria' => 'Contaduría'] as $area => $label) {
+    foreach (['ventas', 'recibos'] as $kind) {
+        $catalog[$area.'.reportes.'.$kind] = 'Consultar y descargar reportes de '.$kind.' de '.$label;
+    }
+}
 foreach (['ver' => 'Consultar ventas e historial', 'crear' => 'Crear ventas', 'reintentar' => 'Reintentar guardado de DTE propios', 'transmitir' => 'Transmitir DTE propios', 'descargar' => 'Descargar DTE propios', 'invalidar' => 'Invalidar DTE de cualquier operador'] as $action => $description) {
     $catalog['libreria.ventas.'.$action] = $description;
 }

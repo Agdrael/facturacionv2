@@ -1,0 +1,161 @@
+<?php
+
+namespace App\Services\Reports;
+
+use App\Services\Libreria\CashMovementCalculator;
+use App\Services\Libreria\ReceiptMoney;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use TCPDF;
+
+class ReportExportService
+{
+    /** @param array<string, mixed> $report
+     * @return array{headers: list<string>, rows: list<list<string|null>>, moneyColumns: list<int>} */
+    public function table(array $report): array
+    {
+        if (isset($report['journal'])) {
+            return $report['journal'];
+        }
+        $sale = $report['kind'] === 'ventas';
+        $headers = ['Origen', 'Caja', 'Fecha', $sale ? 'DTE' : 'Recibo', $sale ? 'Código de generación' : 'Referencia', 'Cliente / destinatario',
+            'Alumno / carnet', 'Conceptos', 'Observación', 'Operador', 'Estado', 'Medios de pago', 'Total', 'Cobrado', 'Crédito pendiente al emitir'];
+        if ($sale) {
+            $headers = [...$headers, 'Ventas exentas', 'Ventas gravadas', 'IVA'];
+        }
+        $headers[] = 'Datos por revisar';
+        $rows = [];
+        foreach ($report['rows'] as $row) {
+            $cells = [$row['source'], $row['register'], $row['date'], $row['number'], $row['uuid'], $row['client'], $row['student'],
+                $row['description'], $row['observation'], $row['operator'], $row['state'], $this->methods($row['payments']),
+                $this->amount($row['total']), $this->amount($row['collected']), $this->amount($row['credit'])];
+            if ($sale) {
+                $cells = [...$cells, $this->amount($row['exempt']), $this->amount($row['taxed']), $this->amount($row['vat'])];
+            }
+            $cells[] = implode(' ', array_filter([$row['paymentIssue'], $row['fiscalIssue']]));
+            $rows[] = $cells;
+        }
+
+        return ['headers' => $headers, 'rows' => $rows, 'moneyColumns' => $sale ? [13, 14, 15, 16, 17, 18] : [13, 14, 15]];
+    }
+
+    /** @param array<array-key, int> $payments */
+    public function methods(array $payments): string
+    {
+        $labels = [];
+        foreach ($payments as $method => $amount) {
+            if ($amount !== 0) {
+                $labels[] = (CashMovementCalculator::METHOD_LABELS[$method] ?? 'Medio '.$method).': $'.ReceiptMoney::decimal($amount);
+            }
+        }
+
+        return implode('; ', $labels);
+    }
+
+    private function amount(?int $cents): ?string
+    {
+        return $cents === null ? null : ReceiptMoney::decimal($cents);
+    }
+
+    /** @param array<string, mixed> $report
+     * @param resource $stream */
+    public function csv(array $report, $stream): void
+    {
+        fwrite($stream, "\xEF\xBB\xBF");
+        $table = $this->table($report);
+        fputcsv($stream, $table['headers'], ',', '"', '', "\r\n");
+        foreach ($table['rows'] as $row) {
+            $row = array_map(fn (?string $value): string => $value !== null && preg_match('/^[\s]*[=+@-]/u', $value) ? "'".$value : ($value ?? ''), $row);
+            fputcsv($stream, $row, ',', '"', '', "\r\n");
+        }
+    }
+
+    /** @param array<string, mixed> $report
+     * @param resource|string $target */
+    public function xlsx(array $report, mixed $target): void
+    {
+        $table = $this->table($report);
+        $book = new Spreadsheet;
+        $book->getProperties()->setCreator('Colegio Santa Cecilia')->setTitle($report['title']);
+        $sheet = $book->getActiveSheet()->setTitle('Detalle');
+        $last = Coordinate::stringFromColumnIndex(count($table['headers']));
+        $sheet->mergeCells('A1:'.$last.'1')->setCellValueExplicit('A1', 'Colegio Santa Cecilia · '.$report['title'], DataType::TYPE_STRING);
+        $sheet->mergeCells('A2:'.$last.'2')->setCellValueExplicit('A2', 'Del '.$report['filters']['from'].' al '.$report['filters']['to'].' · Caja '.$report['filters']['register'].' · Origen '.$report['filters']['origin'], DataType::TYPE_STRING);
+        $sheet->mergeCells('A3:'.$last.'3')->setCellValueExplicit('A3', 'Generado '.$report['generatedAt'].' por '.$report['generatedBy'].' · Importes en USD · Estado: '.$report['filters']['status'], DataType::TYPE_STRING);
+        foreach ($table['headers'] as $index => $header) {
+            $column = Coordinate::stringFromColumnIndex($index + 1);
+            $sheet->setCellValueExplicit($column.'5', $header, DataType::TYPE_STRING);
+            $sheet->getColumnDimension($column)->setWidth(in_array($index, [3, 4, 5, 7, 8, 11, count($table['headers']) - 1], true) ? 38 : 18);
+        }
+        foreach ($table['rows'] as $index => $row) {
+            foreach ($row as $position => $value) {
+                if ($value !== null && ! ($value === '' && in_array($position + 1, $table['moneyColumns'], true))) {
+                    $sheet->setCellValueExplicit([$position + 1, $index + 6], $value, in_array($position + 1, $table['moneyColumns'], true) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING);
+                }
+            }
+        }
+        $end = max(6, count($table['rows']) + 5);
+        $sheet->getStyle('A1:'.$last.$end)->getFont()->setName('Aptos')->setSize(10);
+        $sheet->getStyle('A1')->getFont()->setBold(true)->setSize(16);
+        $sheet->getStyle('A2:A3')->getFont()->setSize(10)->getColor()->setARGB('FF666666');
+        $sheet->getStyle('A5:'.$last.'5')->getFill()->setFillType('solid')->getStartColor()->setARGB('FFFFD900');
+        $sheet->getStyle('A5:'.$last.'5')->getFont()->setBold(true);
+        $sheet->getStyle('A5:'.$last.$end)->getAlignment()->setWrapText(true)->setVertical('top');
+        $sheet->getRowDimension(1)->setRowHeight(28);
+        $sheet->getRowDimension(5)->setRowHeight(30);
+        $sheet->setAutoFilter('A5:'.$last.max(5, count($table['rows']) + 5));
+        $sheet->freezePane('D6');
+        foreach ($table['moneyColumns'] as $position) {
+            $column = Coordinate::stringFromColumnIndex($position);
+            $sheet->getStyle($column.'6:'.$column.$end)->getNumberFormat()->setFormatCode('"$"#,##0.00;[Red]("$"#,##0.00)');
+        }
+        $summary = $book->createSheet()->setTitle('Resumen');
+        $summary->setCellValue('A1', 'Resumen de importes verificados (USD)');
+        $summary->getStyle('A1')->getFont()->setBold(true)->setSize(16);
+        $summary->getColumnDimension('A')->setWidth(55);
+        $summary->getColumnDimension('B')->setWidth(24);
+        $values = ['Documentos mostrados' => count($report['rows']), 'Documentos pendientes de conciliación' => $report['summary']['unverified'],
+            'Total vigente verificado' => $this->amount($report['summary']['total']), 'Cobrado neto de cambio' => $this->amount($report['summary']['collected']),
+            'Crédito pendiente al emitir (no saldo actual CXC)' => $this->amount($report['summary']['credit']),
+            'Documentos anulados' => $report['summary']['annulled'], 'Importe original de anulados (no devolución)' => $this->amount($report['summary']['annulledAmount'])];
+        foreach ($report['summary']['methods'] as $method => $value) {
+            $values[CashMovementCalculator::METHOD_LABELS[$method] ?? 'Medio '.$method] = $this->amount($value);
+        }
+        foreach ($values as $label => $value) {
+            $row = array_search($label, array_keys($values), true) + 3;
+            $summary->setCellValueExplicit('A'.$row, $label, DataType::TYPE_STRING)->setCellValueExplicit('B'.$row, $value, DataType::TYPE_NUMERIC);
+            if (! is_int($value)) {
+                $summary->getStyle('B'.$row)->getNumberFormat()->setFormatCode('"$"#,##0.00;[Red]("$"#,##0.00)');
+            }
+        }
+        $summary->setCellValue('A'.(count($values) + 5), 'Los totales vigentes excluyen anulados y documentos con pagos por conciliar.');
+        $summary->setCellValue('A'.(count($values) + 6), 'Los importes desconocidos se dejan en blanco; no se estiman.');
+        $book->setActiveSheetIndex(0);
+        try {
+            (new Xlsx($book))->save($target);
+        } finally {
+            $book->disconnectWorksheets();
+        }
+    }
+
+    /** @param array<string, mixed> $report */
+    public function pdf(array $report): string
+    {
+        $pdf = new TCPDF('L', 'mm', 'A4', true, 'UTF-8', false);
+        $pdf->setPrintHeader(false);
+        $pdf->setPrintFooter(true);
+        $pdf->setFooterMargin(8);
+        $pdf->setFooterFont(['dejavusans', '', 7]);
+        $pdf->SetMargins(9, 10, 9);
+        $pdf->SetAutoPageBreak(true, 13);
+        $pdf->SetCreator('Colegio Santa Cecilia');
+        $pdf->SetTitle($report['title']);
+        $pdf->SetFont('dejavusans', '', 7);
+        $pdf->AddPage();
+        $pdf->writeHTML(view('reportes.pdf', ['report' => $report, 'export' => $this])->render(), true, false, true, false, '');
+
+        return $pdf->Output('', 'S');
+    }
+}
