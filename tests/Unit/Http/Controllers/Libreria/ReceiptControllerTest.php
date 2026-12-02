@@ -84,6 +84,7 @@ test('student references retain enrollment and payer details on reprinted ticket
     expect($document['students'])->toBe([['id' => '501', 'name' => 'Alumno Uno', 'year' => 2025, 'grade' => '1°', 'section' => 'B']]);
     $html = view('libreria.recibos.ticket', ['receipt' => $document, 'emitter' => (object) $document['issuer']])->render();
     expect($html)->toContain('Destinatario de prueba', 'Alumno Uno', 'Carnet:', 'Grado:', 'Sección:', '1°', '> B</p>')->not->toContain('Grado cambiado', 'Nombre cambiado');
+    expect($html)->toContain('Año escolar:</strong> 2026', '20/11/2026')->not->toContain('Año escolar:</strong> 2025');
     $this->get($response->json('ticketUrl'))->assertOk()->assertHeader('Content-Type', 'application/pdf');
     $other = User::factory()->create();
     DB::table('libreria.receipts')->where('id', $receipt->id)->update(['user_id' => $other->id]);
@@ -105,7 +106,8 @@ test('one operation issues one private receipt with mixed payments and retries w
     expect(DB::connection('receipt_legacy')->table('public.recibos')->orderBy('id')->pluck('precio')->all())->toEqual([6, 4]);
     $this->getJson(route('libreria.recibos.history', ['legacy' => true]))->assertOk()->assertJsonCount(0, 'data');
     $this->get($result->json('ticketUrl'))->assertOk()->assertHeader('content-type', 'application/pdf');
-    $this->get(route('libreria.recibos.index'))->assertOk()->assertSee('Recibos')->assertSee('Tipo del catálogo');
+    $this->get(route('libreria.recibos.index'))->assertOk()->assertSee('Recibos')->assertSee('Tipo del catálogo')
+        ->assertViewHas('options', fn (array $options): bool => $options['year'] === 2025);
     $this->postJson('/libreria/recibos/lotes', $payload)->assertNotFound();
     $invalid = receiptPayload();
     $invalid['recipients'] = [['name' => 'Otro destinatario']];
@@ -471,7 +473,7 @@ test('academic invoice discrepancies identify the student period amounts and mat
         $message = $exception->errors()['receipts'][0];
     }
 
-    expect($message)->toContain('CXC registra $50.00', 'se identificaron $49.00', 'Alumno: 501', 'Febrero 2025', 'Financiamiento solicitado: Beca', 'CXC #'.$debt['id']);
+    expect($message)->toContain('CXC registra $50.00', 'se identificaron $49.00', 'Alumno: 501', 'Febrero 2026', 'Financiamiento solicitado: Beca', 'CXC #'.$debt['id']);
     preg_match('/Referencia de diagnóstico: ([0-9a-f-]{36})/', $message, $matches);
     $reference = $matches[1] ?? '';
     expect($reference)->toBeUuid();
@@ -742,7 +744,8 @@ test('a uniquely verified academic invoice is selected inside the form and colle
     $debt = receiptAcademicDebt();
     DB::connection('receipt_legacy')->table('public.productos_vendidos')->insert(['id_ventas' => 2025, 'nombre_producto' => 'Colegiatura Febrero 2025']);
     $this->getJson(route('libreria.recibos.prepare', ['mode' => 'academic_cxc', 'sourceId' => $debt['id'], 'funding' => 'normal']))
-        ->assertOk()->assertJsonPath('invoice.uuid', $debt['uuid'])->assertJsonPath('account', '110201010101');
+        ->assertOk()->assertJsonPath('invoice.uuid', $debt['uuid'])->assertJsonPath('account', '110201010101')
+        ->assertJsonPath('name', 'Febrero · 2026')->assertJsonPath('year', 2025);
     $input = receiptAcademicPayload('academic:'.$debt['id'].':normal');
     unset($input['account']);
     $result = $this->postJson(route('libreria.recibos.store'), $input)->assertCreated()->assertJsonPath('status', 'EMITIDO');
@@ -750,6 +753,10 @@ test('a uniquely verified academic invoice is selected inside the form and colle
     $this->assertDatabaseHas('public.cxc', ['id' => $debt['id'], 'parciales' => 30], 'plataforma');
     $document = app(ReceiptTicketService::class)->document(Receipt::query()->findOrFail($result->json('id')));
     expect($document['students'][0])->toBe(['id' => '501', 'name' => 'Alumno Uno', 'year' => 2025, 'grade' => '1°', 'section' => null]);
+    expect($document['lines'][0])->toMatchArray(['name' => 'Cuota 2 · 2026', 'year' => 2025, 'invoice' => 'DTE-LEGACY-2025']);
+    $issued = DB::table('libreria.receipt_lines')->where('receipt_id', $result->json('id'))->sole();
+    expect($issued->description)->toBe('Cuota 2 · 2025');
+    expect(json_decode($issued->data, true, 512, JSON_THROW_ON_ERROR)['year'])->toBe(2025);
     expect(view('libreria.recibos.ticket', ['receipt' => $document, 'emitter' => (object) $document['issuer']])->render())->toContain('No disponible');
     $line = DB::table('libreria.receipt_lines')->where('receipt_id', $result->json('id'))->sole();
     $data = json_decode($line->data, true, 512, JSON_THROW_ON_ERROR);

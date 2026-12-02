@@ -19,14 +19,14 @@
 @if ($receipt['email'])<p class="small">{{ $receipt['email'] }}</p>@endif
 @foreach ($receipt['students'] ?? [] as $student)
 <p><strong>Alumno:</strong> {{ $student['name'] ?: $student['id'] }}</p>
-<p class="small"><strong>Carnet:</strong> {{ $student['id'] }} · <strong>Año académico:</strong> {{ $student['year'] }}</p>
+<p class="small"><strong>Carnet:</strong> {{ $student['id'] }} · <strong>Año escolar:</strong> {{ \App\Services\Libreria\SchoolYear::display($student['year']) }}</p>
 <p class="small"><strong>Grado:</strong> {{ $student['grade'] ?: 'No disponible' }} · <strong>Sección:</strong> {{ $student['section'] ?: 'No disponible' }}</p>
 @endforeach
 <table width="100%" cellpadding="3">
     <thead><tr><th width="70%">Descripción</th><th width="30%" align="right">Importe</th></tr></thead>
     <tbody>
     @foreach ($receipt['lines'] as $line)
-        <tr><td width="70%">{{ $line['name'] }}@if ($line['invoice'])<br><span class="small">{{ $line['invoice'] }}</span>@endif @if ($line['funding'])<br><span class="small">{{ ['normal' => 'Responsable familiar', 'beca' => 'Beca', 'bienhechor' => 'Bienhechor'][$line['funding']] ?? $line['funding'] }} · {{ $line['year'] }}</span>@endif @if (($line['payer'] ?? null) && $line['payer'] !== $receipt['payer'])<br><span class="small">{{ $line['payer'] }} {{ $line['email'] ?? '' }}</span>@endif</td><td width="30%" align="right">${{ number_format((float) $line['amount'], 2) }}</td></tr>
+        <tr><td width="70%">{{ $line['name'] }}@if ($line['invoice'])<br><span class="small">{{ $line['invoice'] }}</span>@endif @if ($line['funding'])<br><span class="small">{{ ['normal' => 'Responsable familiar', 'beca' => 'Beca', 'bienhechor' => 'Bienhechor'][$line['funding']] ?? $line['funding'] }} · {{ \App\Services\Libreria\SchoolYear::display($line['year']) }}</span>@endif @if (($line['payer'] ?? null) && $line['payer'] !== $receipt['payer'])<br><span class="small">{{ $line['payer'] }} {{ $line['email'] ?? '' }}</span>@endif</td><td width="30%" align="right">${{ number_format((float) $line['amount'], 2) }}</td></tr>
     @endforeach
     </tbody>
 </table>

@@ -511,5 +511,6 @@ test('a normal balance and scholarship part can be combined and the authoritativ
     assert.equal(sale.items[0].tuition.balanceId, '12');
     assert.equal(sale.items[0].tuition.month, 3);
     assert.equal(sale.items[0].tuition.schoolYear, 2025);
+    assert.equal(sale.displaySchoolYear(sale.items[0].tuition.schoolYear), 2026);
     assert.equal(sale.items[0].tuition.barcode, 'COL-01');
 });

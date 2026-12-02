@@ -6,7 +6,7 @@ globalThis.window = { location: { origin: 'https://example.test' } };
 const { createReceiptWorkspace } = await import('./libreria-receipts.js');
 
 function workspace() {
-    const state = createReceiptWorkspace({ year: 2026, canCreate: true, recipientsUrl: '/people', storeUrl: '/receipts', prepareUrl: '/prepare', cxcUrl: '/academic-cxc',
+    const state = createReceiptWorkspace({ year: 2025, canCreate: true, recipientsUrl: '/people', storeUrl: '/receipts', prepareUrl: '/prepare', cxcUrl: '/academic-cxc',
         concepts: [{ id: 1, name: 'Constancia', price: '10.00', kind: 'normal', account: '5101' }], methods: [{ codigo: '01', valor: 'Efectivo' }, { codigo: '02', valor: 'Tarjeta' }] });
     state.$flux = { modal: () => ({ show() {}, close() {} }) };
     return state;
@@ -18,6 +18,31 @@ function normal(state) {
     state.selectConcept();
     state.exact();
 }
+
+test('school years display one year ahead while lookup filters and photo payloads retain internal years', async () => {
+    const state = workspace(); normal(state);
+    assert.equal(state.photoSchoolYear, 2026);
+    for (const [visible, internal] of [[2026, 2025], [2027, 2026], [2024, 2023]]) {
+        state.lookupSchoolYear = String(visible);
+        state.photoSchoolYear = String(visible);
+        assert.equal(state.lookupYear, internal);
+        assert.equal(state.form.year, internal);
+        assert.equal(state.lookupSchoolYear, visible);
+        assert.equal(state.displaySchoolYear(internal), visible);
+    }
+    state.lookupKind = 'academic_cxc'; state.lookupSchoolYear = '2026';
+    state.api = async url => {
+        assert.equal(url.searchParams.get('year'), '2025');
+        return { data: [{ year: 2025 }], page: 1, pages: 1 };
+    };
+    await state.loadLookup();
+    assert.equal(state.lookupRows[0].year, 2025);
+    assert.equal(state.displaySchoolYear(state.lookupRows[0].year), 2026);
+    state.lookupSchoolYear = '';
+    assert.equal(state.lookupYear, '');
+    assert.equal(state.lookupSchoolYear, '');
+    assert.equal(state.displaySchoolYear(null), '');
+});
 
 test('diagnostic values distinguish SQL null booleans zero and literal text', () => {
     const state = workspace();
@@ -32,7 +57,7 @@ test('diagnostic values distinguish SQL null booleans zero and literal text', ()
 test('explicit academic diagnostics request the selected server carnet and show results without changing receipt fields', async () => {
     const state = workspace(); normal(state); const shown = [];
     const original = structuredClone(state.form);
-    state.lookupKind = 'academic_cxc'; state.lookupQuery = ' 501 '; state.lookupYear = '2025'; state.lookupFunding = 'beca';
+    state.lookupKind = 'academic_cxc'; state.lookupQuery = ' 501 '; state.lookupSchoolYear = '2026'; state.lookupFunding = 'beca';
     state.$flux = { modal: name => ({ show() { shown.push(name); }, close() {} }) };
     state.api = async url => {
         assert.equal(url.pathname, '/academic-cxc');
@@ -166,7 +191,7 @@ test('photography still requires its student and sends the academic year', () =>
     state.options.concepts[0].kind = 'fotografia';
     normal(state);
     assert.equal(state.requiresStudent, true);
-    state.form.studentId = '501'; state.form.year = 2025;
+    state.form.studentId = '501'; state.photoSchoolYear = 2026;
     assert.equal(state.payload().year, 2025);
 });
 

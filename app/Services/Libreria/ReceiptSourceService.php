@@ -321,7 +321,7 @@ class ReceiptSourceService
                         $error = collect($e->errors())->flatten()->implode(' ');
                     }
 
-                    return ['key' => $key, 'name' => ((int) $row->item_pago === 1 ? 'Matrícula' : 'Cuota '.$row->item_pago).' · '.$row->syear,
+                    return ['key' => $key, 'name' => ((int) $row->item_pago === 1 ? 'Matrícula' : 'Cuota '.$row->item_pago).' · '.SchoolYear::display($row->syear),
                         'remaining' => $obligation->remaining ?? $data['remaining'], 'needsLink' => $obligation === null,
                         'error' => $error, 'payerName' => $data['payer_name'], 'payerEmail' => $data['payer_email'], 'cxcId' => $row->id, 'funding' => $funding, 'account' => $row->cuenta_contable];
                 })->all());

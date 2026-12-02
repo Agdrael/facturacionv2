@@ -314,7 +314,7 @@ class ReceiptCreditService
             }
             Log::warning('CXC_FACTURACION_BLOQUEADA', $context);
             $labels = array_map($this->fundingLabel(...), $requestedFunding);
-            $message = $reason.' Alumno: '.$cxc->student_id.'. Período: '.self::monthName((int) $cxc->item_pago).' '.$cxc->syear
+            $message = $reason.' Alumno: '.$cxc->student_id.'. Período: '.self::monthName((int) $cxc->item_pago).' '.SchoolYear::display($cxc->syear)
                 .'. Financiamiento solicitado: '.implode(', ', $labels).'. CXC #'.$cxc->id.'. Referencia de diagnóstico: '.$reference.'.';
 
             throw ValidationException::withMessages(['receipts' => $message]);

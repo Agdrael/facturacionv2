@@ -30,7 +30,7 @@ class ReceiptSelectionService
             }
 
             return ['recipient' => $this->sources->recipient(['type' => 'alumno', 'id' => $source['student_id']]),
-                'name' => ReceiptCreditService::monthName($source['month']).' · '.$source['year'],
+                'name' => ReceiptCreditService::monthName($source['month']).' · '.SchoolYear::display($source['year']),
                 'remaining' => $obligation->remaining ?? $source['remaining'], 'account' => $this->academicAccount($source['student_id'], $source['year']),
                 'studentId' => $source['student_id'], 'year' => $source['year'], 'funding' => $source['funding'],
                 'payerName' => $source['payer_name'], 'invoice' => $selected, 'invoices' => $invoices];

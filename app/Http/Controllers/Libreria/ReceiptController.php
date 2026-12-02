@@ -14,6 +14,7 @@ use App\Services\Libreria\ReceiptSelectionService;
 use App\Services\Libreria\ReceiptService;
 use App\Services\Libreria\ReceiptSourceService;
 use App\Services\Libreria\ReceiptTicketService;
+use App\Services\Libreria\TuitionService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -27,12 +28,12 @@ class ReceiptController extends Controller
         abort_unless(config('receipts.enabled'), 503, 'El módulo de recibos todavía no está activado.');
     }
 
-    public function index(Request $request, ReceiptSourceService $sources): View
+    public function index(Request $request, ReceiptSourceService $sources, TuitionService $tuition): View
     {
         $this->enabled();
 
         return view('libreria.recibos.index', ['options' => ['concepts' => $sources->concepts(), 'methods' => Cat017::catalogOptions()->all(),
-            'identityDocuments' => Cat022::catalogOptions()->all(), 'year' => (int) now('America/El_Salvador')->format('Y'),
+            'identityDocuments' => Cat022::catalogOptions()->all(), 'year' => $tuition->schoolYear(),
             'date' => now('America/El_Salvador')->toDateString(), 'accounts' => $sources->receivableAccounts(), 'cashAccount' => config('receipts.cash_account'),
             'recipientsUrl' => route('libreria.recibos.recipients'), 'cxcUrl' => route('libreria.recibos.cxc'),
             'clientCxcUrl' => route('libreria.recibos.client_cxc'), 'prepareUrl' => route('libreria.recibos.prepare'),

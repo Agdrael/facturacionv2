@@ -1,3 +1,5 @@
+import { displaySchoolYear, internalSchoolYear } from './school-year.js';
+
 export function createReceiptWorkspace(options = {}) {
     const blank = () => ({ recipient: { name: '', clientId: null, documentType: '', document: '' }, conceptId: '', sourceId: null, sourceKey: null,
         studentId: '', studentName: '', year: options.year, funding: 'normal', invoice: null, invoiceAutomatic: false, invoiceConfirmed: false,
@@ -11,6 +13,11 @@ export function createReceiptWorkspace(options = {}) {
         history: [], historyLoading: false, historyQuery: '', historyLegacy: false, historyPage: 1, historyPages: 1, historySequence: 0,
         get historyOrigin() { return this.historyLegacy ? 'legacy' : 'current'; },
         set historyOrigin(value) { this.historyLegacy = value === 'legacy'; },
+        displaySchoolYear,
+        get lookupSchoolYear() { return displaySchoolYear(this.lookupYear); },
+        set lookupSchoolYear(value) { this.lookupYear = internalSchoolYear(value); },
+        get photoSchoolYear() { return displaySchoolYear(this.form.year); },
+        set photoSchoolYear(value) { this.form.year = internalSchoolYear(value); },
         annulment: { row: null, reason: '' },
         get locked() { return this.busy || this.submittedPayload !== null || this.completed !== null; },
         get concept() { return options.concepts.find(row => String(row.id) === String(this.form.conceptId)) || null; },

@@ -60,7 +60,8 @@ class ReceiptTicketService
             'test' => $batch->environment !== '01', 'issuer' => json_decode($batch->issuer, true, 512, JSON_THROW_ON_ERROR), 'lines' => $lines->map(function ($line): array {
                 $data = json_decode($line->data, true, 512, JSON_THROW_ON_ERROR);
 
-                return ['name' => $line->description, 'amount' => $line->amount, 'invoice' => $data['invoice']['number'] ?? null,
+                return ['name' => $line->kind === 'academic' ? SchoolYear::description($line->description, $data['year'] ?? null) : $line->description,
+                    'amount' => $line->amount, 'invoice' => $data['invoice']['number'] ?? null,
                     'year' => $data['year'] ?? null, 'funding' => $data['funding'] ?? null,
                     'payer' => $data['payer_name'] ?? null, 'email' => $data['payer_email'] ?? null];
             })->all(), 'payments' => $payments->map(fn ($p) => ['method' => $p->method, 'amount' => $p->amount, 'reference' => $p->reference])->all()];

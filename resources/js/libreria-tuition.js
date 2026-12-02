@@ -1,5 +1,8 @@
+import { displaySchoolYear } from './school-year.js';
+
 export function createTuitionState() {
     return {
+        displaySchoolYear,
         tuitionStudents: [],
         tuitionResponsibleTypes: [],
         tuitionStudent: null,
