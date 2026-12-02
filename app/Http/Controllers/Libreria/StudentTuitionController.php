@@ -17,6 +17,7 @@ class StudentTuitionController extends Controller
             'year' => ['nullable', 'integer', 'between:2000,2100'],
         ]);
 
-        return response()->json($tuition->fees($student, $validated['responsable'], isset($validated['year']) ? (int) $validated['year'] : null));
+        return response()->json($tuition->fees($student, $validated['responsable'], isset($validated['year']) ? (int) $validated['year'] : null))
+            ->header('Cache-Control', 'private, no-store, max-age=0');
     }
 }

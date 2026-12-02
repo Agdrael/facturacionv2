@@ -82,9 +82,19 @@ export function createTuitionState(options = {}) {
         },
 
         async tuitionRequest(url) {
-            const response = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+            const response = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' });
             if (!response.ok) throw new Error('No se pudieron consultar los datos escolares. Intenta nuevamente.');
             return response.json();
+        },
+
+        assertTuitionSchoolYear(year) {
+            if (this.tuitionSchoolYear === null) return;
+            if (year !== null && year !== undefined && Number(year) === Number(this.tuitionSchoolYear)) return;
+            const message = year === null || year === undefined
+                ? 'El servidor no confirmó el año escolar seleccionado. Actualiza la página y vuelve a consultar.'
+                : `Seleccionaste el año escolar ${displaySchoolYear(this.tuitionSchoolYear)}, pero el servidor devolvió ${displaySchoolYear(year)}. Actualiza la página y vuelve a consultar; esos datos no corresponden al año elegido.`;
+            const error = new Error(message); error.schoolYearMismatch = true;
+            throw error;
         },
 
         async searchTuitionStudents(page = 1) {
@@ -97,14 +107,16 @@ export function createTuitionState(options = {}) {
                 if (this.tuitionSchoolYear !== null) query.set('year', this.tuitionSchoolYear);
                 const data = await this.tuitionRequest(`${this.saleCatalogs.studentSearchUrl}?${query}`);
                 if (sequence !== this.tuitionSearchSequence) return;
+                data.data.forEach(student => this.assertTuitionSchoolYear(student.schoolYear));
                 this.tuitionStudents = data.data;
                 this.tuitionStudentPage = data.current_page;
                 this.tuitionStudentPages = data.last_page;
                 this.tuitionTotalStudents = data.total;
-            } catch {
+            } catch (error) {
                 if (sequence === this.tuitionSearchSequence) {
                     this.tuitionTotalStudents = 0;
-                    this.tuitionStudentsError = 'No se pudo cargar el catálogo de alumnos. Intenta nuevamente.';
+                    this.tuitionStudentsError = error.schoolYearMismatch ? error.message : 'No se pudo cargar el catálogo de alumnos. Intenta nuevamente.';
+                    if (error.schoolYearMismatch) this.showGenerationNotice(error.message);
                 }
             } finally {
                 if (sequence === this.tuitionSearchSequence) this.tuitionStudentsLoading = false;
@@ -120,7 +132,8 @@ export function createTuitionState(options = {}) {
             if (this.tuitionChoosingStudent) await this.searchTuitionStudents();
         },
 
-        async changeTuitionSchoolYear() {
+        async changeTuitionSchoolYear(year = this.tuitionSchoolYear) {
+            this.tuitionSchoolYear = year === null ? null : Number(year);
             this.resetTuition();
             await this.searchTuitionStudents();
         },
@@ -148,10 +161,17 @@ export function createTuitionState(options = {}) {
                 const query = this.tuitionSchoolYear === null ? '' : `?${new URLSearchParams({ year: this.tuitionSchoolYear })}`;
                 const data = await this.tuitionRequest(`${this.saleCatalogs.studentSearchUrl}/${encodeURIComponent(student.id)}${query}`);
                 if (sequence !== this.tuitionStudentSequence) return;
+                this.assertTuitionSchoolYear(data.schoolYear ?? data.student?.schoolYear);
                 this.tuitionStudent = data.student;
                 this.tuitionResponsibleTypes = data.responsibles;
-            } catch {
-                if (sequence === this.tuitionStudentSequence) this.tuitionStudentError = 'No se pudieron cargar los responsables del alumno. Intenta nuevamente.';
+            } catch (error) {
+                if (sequence === this.tuitionStudentSequence) {
+                    this.tuitionStudentError = error.schoolYearMismatch ? error.message : 'No se pudieron cargar los responsables del alumno. Intenta nuevamente.';
+                    if (error.schoolYearMismatch) {
+                        this.tuitionStudent = null; this.tuitionChoosingStudent = true;
+                        this.showGenerationNotice(error.message);
+                    }
+                }
             } finally {
                 if (sequence === this.tuitionStudentSequence) this.tuitionStudentLoading = false;
             }
@@ -170,12 +190,17 @@ export function createTuitionState(options = {}) {
                 if (this.tuitionSchoolYear !== null) query.set('year', this.tuitionSchoolYear);
                 const data = await this.tuitionRequest(`${this.saleCatalogs.studentSearchUrl}/${encodeURIComponent(this.tuitionStudent.id)}/cuotas?${query}`);
                 if (sequence !== this.tuitionFeesSequence) return;
+                this.assertTuitionSchoolYear(data.schoolYear);
+                data.fees.forEach(fee => this.assertTuitionSchoolYear(fee.schoolYear));
                 this.tuitionFees = data.fees;
                 if (this.tuitionConfigurationErrors.length) {
                     this.$flux.modal('sale-tuition-configuration').show();
                 }
-            } catch {
-                if (sequence === this.tuitionFeesSequence) this.tuitionFeesError = 'No se pudieron cargar las cuotas. Intenta nuevamente.';
+            } catch (error) {
+                if (sequence === this.tuitionFeesSequence) {
+                    this.tuitionFeesError = error.schoolYearMismatch ? error.message : 'No se pudieron cargar las cuotas. Intenta nuevamente.';
+                    if (error.schoolYearMismatch) this.showGenerationNotice(error.message);
+                }
             } finally {
                 if (sequence === this.tuitionFeesSequence) this.tuitionFeesLoading = false;
             }

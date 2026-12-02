@@ -30,13 +30,14 @@ test('choosing the next school year sends its period to every lookup and preserv
         const parsed = new URL(url, 'https://example.test'); urls.push(parsed);
         assert.equal(parsed.searchParams.get('year'), '2026');
         const result = await originalRequest(url);
+        if (result.data) result.data.forEach(row => { row.schoolYear = 2026; });
         if (result.student) result.student.schoolYear = 2026;
-        if (result.fees) result.fees.forEach(fee => { fee.schoolYear = 2026; });
+        if (result.fees) { result.schoolYear = 2026; result.fees.forEach(fee => { fee.schoolYear = 2026; }); }
         return result;
     };
     assert.equal(sale.tuitionSchoolYear, 2025);
-    sale.tuitionSchoolYear = 2026;
-    await sale.changeTuitionSchoolYear();
+    await sale.changeTuitionSchoolYear('2026');
+    assert.equal(sale.tuitionSchoolYear, 2026);
     assert.equal(sale.tuitionStudent, null);
     await sale.selectTuitionStudent(sale.tuitionStudents[0]);
     sale.tuitionResponsibleType = 'beca';
@@ -56,12 +57,51 @@ test('switching school years discards the previous years pending search and sele
     const oldSearch = sale.searchTuitionStudents();
     sale.tuitionSchoolYear = 2026;
     const newSearch = sale.changeTuitionSchoolYear();
-    pending[1].resolve({ data: [{ id: 'future' }], current_page: 1, last_page: 1, total: 1 }); await newSearch;
-    pending[0].resolve({ data: [{ id: 'past' }], current_page: 1, last_page: 1, total: 1 }); await oldSearch;
+    pending[1].resolve({ data: [{ id: 'future', schoolYear: 2026 }], current_page: 1, last_page: 1, total: 1 }); await newSearch;
+    pending[0].resolve({ data: [{ id: 'past', schoolYear: 2025 }], current_page: 1, last_page: 1, total: 1 }); await oldSearch;
     assert.equal(sale.tuitionStudents[0].id, 'future');
     assert.equal(sale.tuitionStudent, null);
     assert.deepEqual(sale.tuitionFees, []);
     assert.deepEqual(sale.tuitionSelectedFeeIds, []);
+});
+
+test('students and details from another school year are rejected instead of displaying an old enrollment', async () => {
+    const sale = prepareSale({ schoolYear: 2026 });
+    sale.tuitionRequest = async () => ({ data: [{ id: 'old', schoolYear: 2025 }], current_page: 1, last_page: 1, total: 1 });
+    await sale.searchTuitionStudents();
+    assert.deepEqual(sale.tuitionStudents, []);
+    assert.match(sale.tuitionStudentsError, /2027.*2026/);
+    assert.match(sale.generationNotice, /2027.*2026/);
+    sale.tuitionRequest = async () => ({ student: { ...student(), schoolYear: 2025 }, schoolYear: 2025, responsibles: [] });
+    await sale.selectTuitionStudent(student());
+    assert.equal(sale.tuitionStudent, null);
+    assert.equal(sale.tuitionChoosingStudent, true);
+    assert.match(sale.tuitionStudentError, /2027.*2026/);
+});
+
+test('a paid enrollment from the previous year cannot masquerade as the selected years pending enrollment', async () => {
+    for (const responseYear of [2025, 2026]) {
+        const sale = prepareSale({ schoolYear: 2026 });
+        sale.tuitionStudent = { ...student(), schoolYear: 2026 };
+        sale.tuitionResponsibleTypes = [{ id: 'custom_275', billing: student().billing.custom_275 }];
+        sale.tuitionResponsibleType = 'custom_275';
+        sale.tuitionRequest = async () => ({ schoolYear: responseYear, fees: [{ id: 'old-matricula', schoolYear: 2025,
+            name: 'Matrícula', quota: 44850, paid: 44850, remaining: 0 }] });
+        await sale.loadTuitionFees();
+        assert.deepEqual(sale.tuitionFees, []);
+        assert.match(sale.tuitionFeesError, /2027.*2026/);
+        assert.match(sale.generationNotice, /2027.*2026/);
+    }
+});
+
+test('academic requests bypass browser caches', async t => {
+    const sale = createSaleWorkspace({ schoolYear: 2026 });
+    const previous = globalThis.fetch; let request;
+    t.after(() => { globalThis.fetch = previous; });
+    globalThis.fetch = async (url, options) => { request = options; return { ok: true, json: async () => ({ schoolYear: 2026 }) }; };
+    await sale.tuitionRequest('/alumnos?year=2026');
+    assert.equal(request.cache, 'no-store');
+    assert.equal(request.credentials, 'same-origin');
 });
 
 function student() {

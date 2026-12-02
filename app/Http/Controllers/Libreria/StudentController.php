@@ -17,13 +17,15 @@ class StudentController extends Controller
             'year' => ['nullable', 'integer', 'between:2000,2100'],
         ]);
 
-        return response()->json($tuition->students(trim($validated['q'] ?? ''), (int) ($validated['page'] ?? 1), isset($validated['year']) ? (int) $validated['year'] : null));
+        return response()->json($tuition->students(trim($validated['q'] ?? ''), (int) ($validated['page'] ?? 1), isset($validated['year']) ? (int) $validated['year'] : null))
+            ->header('Cache-Control', 'private, no-store, max-age=0');
     }
 
     public function show(Request $request, string $student, TuitionService $tuition): JsonResponse
     {
         $validated = $request->validate(['year' => ['nullable', 'integer', 'between:2000,2100']]);
 
-        return response()->json($tuition->details($student, isset($validated['year']) ? (int) $validated['year'] : null));
+        return response()->json($tuition->details($student, isset($validated['year']) ? (int) $validated['year'] : null))
+            ->header('Cache-Control', 'private, no-store, max-age=0');
     }
 }

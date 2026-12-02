@@ -255,10 +255,13 @@ test('next school year enrollment grade products and all pending months are sele
     authenticateTuitionUser($this);
 
     $this->getJson(route('libreria.alumnos.index', ['q' => '1001', 'year' => $calendarYear]))->assertOk()->assertJsonCount(1, 'data')
+        ->assertHeader('Cache-Control', 'max-age=0, no-store, private')
         ->assertJsonPath('data.0.schoolYear', $calendarYear)->assertJsonPath('data.0.grade', 'Segundo año')->assertJsonPath('data.0.section', 'B');
     $this->getJson(route('libreria.alumnos.show', ['student' => '1001', 'year' => $calendarYear]))->assertOk()
+        ->assertHeader('Cache-Control', 'max-age=0, no-store, private')
         ->assertJsonPath('student.schoolYear', $calendarYear)->assertJsonPath('student.grade', 'Segundo año');
     $this->getJson(route('libreria.alumnos.cuotas', ['student' => '1001', 'year' => $calendarYear, 'responsable' => 'custom_275']))->assertOk()
+        ->assertHeader('Cache-Control', 'max-age=0, no-store, private')
         ->assertJsonPath('schoolYear', $calendarYear)->assertJsonCount(1, 'fees')->assertJsonPath('fees.0.remaining', 7000)
         ->assertJsonPath('fees.0.product.id', 502)->assertJsonPath('fees.0.product.incomeAccount', '7201')->assertJsonPath('fees.0.canSelect', true);
     $this->getJson(route('libreria.alumnos.index', ['q' => '1001', 'year' => $calendarYear + 1]))->assertUnprocessable()->assertJsonValidationErrors('year');

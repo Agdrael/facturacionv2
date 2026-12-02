@@ -8,7 +8,7 @@
         </div>
 
         <div class="grid items-end gap-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4 sm:grid-cols-[14rem_minmax(0,1fr)]">
-            <flux:select label="Año escolar a cobrar" x-model.number="tuitionSchoolYear" x-on:change="changeTuitionSchoolYear()" x-bind:disabled="generating || quoteLoading || !!generated">
+            <flux:select label="Año escolar a cobrar" x-model.number="tuitionSchoolYear" x-on:change="changeTuitionSchoolYear($event.target.value)" x-bind:disabled="generating || quoteLoading || !!generated">
                 @foreach ($saleCatalogs['schoolYears'] ?? [] as $schoolYear)
                     <option value="{{ $schoolYear }}">{{ \App\Services\Libreria\SchoolYear::display($schoolYear) }} · {{ $schoolYear === $saleCatalogs['schoolYear'] ? 'Actual' : 'Próximo año' }}</option>
                 @endforeach
