@@ -23,6 +23,7 @@ use App\Http\Controllers\Libreria\StudentTuitionController;
 use App\Http\Middleware\AuthorizeCatalogAction;
 use App\Http\Middleware\EnsureUserHasRoles;
 use App\Http\Middleware\EnsureUserIsEmpleado;
+use App\Http\Middleware\LogTuitionLookup;
 use App\Http\Middleware\ResolvePuntoVentaById;
 use Illuminate\Support\Facades\Route;
 use Laravel\WorkOS\Http\Middleware\ValidateSessionWithWorkOS;
@@ -122,9 +123,11 @@ Route::middleware([
         Route::get('libreria/paquetes', [SalePackageController::class, 'index'])->name('libreria.paquetes.index');
         Route::get('libreria/paquetes/{package}', [SalePackageController::class, 'show'])->whereNumber('package')->name('libreria.paquetes.show');
         Route::post('libreria/venta/disponibilidad', SaleStockController::class)->name('libreria.venta.disponibilidad');
-        Route::get('libreria/alumnos', [StudentController::class, 'index'])->name('libreria.alumnos.index');
-        Route::get('libreria/alumnos/{student}', [StudentController::class, 'show'])->whereNumber('student')->name('libreria.alumnos.show');
-        Route::get('libreria/alumnos/{student}/cuotas', StudentTuitionController::class)->whereNumber('student')->name('libreria.alumnos.cuotas');
+        Route::middleware(LogTuitionLookup::class)->group(function () {
+            Route::get('libreria/alumnos', [StudentController::class, 'index'])->name('libreria.alumnos.index');
+            Route::get('libreria/alumnos/{student}', [StudentController::class, 'show'])->whereNumber('student')->name('libreria.alumnos.show');
+            Route::get('libreria/alumnos/{student}/cuotas', StudentTuitionController::class)->whereNumber('student')->name('libreria.alumnos.cuotas');
+        });
     });
 
     Route::livewire('administracion/roles', 'pages::administracion.roles')->middleware('can:administracion.roles.ver')->name('administracion.roles');

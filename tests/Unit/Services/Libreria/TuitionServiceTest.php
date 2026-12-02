@@ -7,7 +7,9 @@ use App\Services\Libreria\TuitionService;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Laravel\WorkOS\Http\Middleware\ValidateSessionWithWorkOS;
+use Monolog\Handler\TestHandler;
 use Tests\TestCase;
 
 require_once __DIR__.'/../../../Fixtures/AccessDatabase.php';
@@ -20,6 +22,8 @@ beforeEach(function () {
         'database.connections.plataforma' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
     DB::purge('sqlite');
     DB::purge('plataforma');
+    config(['logging.channels.tuition' => ['driver' => 'monolog', 'handler' => TestHandler::class, 'level' => 'info']]);
+    Log::forgetChannel('tuition');
 });
 
 function prepareTuitionPlatform(): Connection
@@ -267,6 +271,58 @@ test('next school year enrollment grade products and all pending months are sele
     $this->getJson(route('libreria.alumnos.index', ['q' => '1001', 'year' => $calendarYear + 1]))->assertUnprocessable()->assertJsonValidationErrors('year');
     expect($db->table('saldo_pagos')->get()->toJson())->toBe($before);
 })->with([2026, 2027]);
+
+test('academic lookup logs identify requested and returned years without exposing billing contacts', function (string $route, array $parameters) {
+    $db = prepareTuitionPlatform();
+    tuitionBalance($db);
+    authenticateTuitionUser($this);
+    config(['logging.channels.single.level' => 'warning']);
+
+    $response = $this->getJson(route($route, [...$parameters, 'year' => 2025]))->assertOk()
+        ->assertHeader('X-Tuition-Lookup-Reference');
+
+    $records = Log::channel('tuition')->getLogger()->getHandlers()[0]->getRecords();
+    expect(array_column($records, 'message'))->toBe(['TUITION_LOOKUP_REQUEST', 'TUITION_LOOKUP_RESPONSE']);
+    $context = $records[1]->context;
+    expect($context['reference'])->toBe($response->headers->get('X-Tuition-Lookup-Reference'));
+    expect($context['requested_year'])->toBe('2025');
+    expect($context['status'])->toBe(200);
+    expect(json_encode($records))->not->toContain('01234567-8', 'uno@example.test', 'dos@example.test', 'Dirección padre');
+    if ($route === 'libreria.alumnos.index') {
+        expect($context['students'])->toBe([['id' => '1001', 'year' => 2025]]);
+    } else {
+        expect($context['returned_year'])->toBe(2025);
+    }
+    if ($route === 'libreria.alumnos.cuotas') {
+        expect($context['fees'][0])->toMatchArray(['balanceId' => '1', 'schoolYear' => 2025, 'quota' => 11500, 'paid' => 2500, 'remaining' => 8000]);
+    }
+})->with([
+    'student search' => ['libreria.alumnos.index', ['q' => '1001']],
+    'responsibles' => ['libreria.alumnos.show', ['student' => '1001']],
+    'fees' => ['libreria.alumnos.cuotas', ['student' => '1001', 'responsable' => 'custom_275']],
+]);
+
+test('academic lookup logs retain empty results and failed requests', function (string $route, array $parameters, int $status) {
+    prepareTuitionPlatform();
+    authenticateTuitionUser($this);
+
+    $this->getJson(route($route, $parameters))->assertStatus($status);
+
+    $records = Log::channel('tuition')->getLogger()->getHandlers()[0]->getRecords();
+    expect($records[0]->message)->toBe('TUITION_LOOKUP_REQUEST');
+    expect($records[1]->message)->toBe('TUITION_LOOKUP_RESPONSE');
+    expect($records[1]->context['status'])->toBe($status);
+    if ($status === 200) {
+        expect($records[1]->context['total'])->toBe(0);
+    }
+    if ($status === 422) {
+        expect($records[1]->context['invalid_fields'])->toBe(['year']);
+    }
+})->with([
+    'no enrollment' => ['libreria.alumnos.index', ['q' => '1001', 'year' => 2026], 200],
+    'missing student period' => ['libreria.alumnos.show', ['student' => '1001', 'year' => 2026], 404],
+    'invalid year' => ['libreria.alumnos.index', ['q' => '1001', 'year' => 2028], 422],
+]);
 
 test('the student search uses last year enrollment and returns paginated public academic data', function () {
     $db = prepareTuitionPlatform();
