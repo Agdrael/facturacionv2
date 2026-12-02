@@ -94,11 +94,12 @@ new class extends Component {
     <div class="grid items-start gap-4 md:grid-cols-2 2xl:grid-cols-3">
         @foreach ($roles as $role)
             @php
-                $roleIcon = match ($role->code) { 'admin' => 'shield-check', 'contador' => 'calculator', 'libreria' => 'book-open', default => 'key' };
+                $roleIcon = match ($role->code) { 'admin' => 'shield-check', 'contador' => 'calculator', 'libreria' => 'book-open', 'registro' => 'academic-cap', default => 'key' };
                 $roleDescription = match ($role->code) {
                     'admin' => 'Administración completa de accesos y operaciones.',
                     'contador' => 'Accesos de Contaduría y gestión de invalidaciones.',
                     'libreria' => 'Operación de ventas y documentos propios.',
+                    'registro' => 'Solicitudes propias a Librería y vales de documentos académicos.',
                     default => 'Accesos personalizados para las funciones del equipo.',
                 };
                 $modules = $role->permissions->pluck('code')->map(fn ($code) => explode('.', $code)[0])->unique();
@@ -107,7 +108,7 @@ new class extends Component {
                 <div class="space-y-5 p-5">
                     <div class="flex items-start justify-between gap-3">
                         <span class="access-role-icon"><flux:icon :name="$roleIcon" class="size-5" /></span>
-                        <span class="access-badge">{{ in_array($role->code, ['admin', 'contador', 'libreria'], true) ? 'Rol del sistema' : 'Personalizado' }}</span>
+                        <span class="access-badge">{{ in_array($role->code, ['admin', 'contador', 'libreria', 'registro'], true) ? 'Rol del sistema' : 'Personalizado' }}</span>
                     </div>
                     <div><h3 class="text-lg font-semibold">{{ $role->name }}</h3><p class="access-muted mt-1.5 text-xs leading-5">{{ $roleDescription }}</p></div>
                     <div class="grid grid-cols-2 gap-4 rounded-xl bg-brand-ink/[0.025] p-3.5 dark:bg-brand-paper/[0.025]">

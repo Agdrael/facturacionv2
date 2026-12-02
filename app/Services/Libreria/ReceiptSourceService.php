@@ -13,7 +13,7 @@ use Throwable;
 
 class ReceiptSourceService
 {
-    public function __construct(private TuitionService $tuition, private AcademicEnrollmentService $enrollments) {}
+    public function __construct(private TuitionService $tuition, private AcademicEnrollmentService $enrollments, private StudentSearchService $studentSearch) {}
 
     public function legacy(): Connection
     {
@@ -164,12 +164,10 @@ class ReceiptSourceService
     {
         $term = '%'.mb_strtolower(trim($search)).'%';
         if ($type === 'alumno') {
-            return array_values($this->platform()->table('public.students')->where(function ($q) use ($term): void {
-                $q->whereRaw('LOWER(first_name) LIKE ?', [$term])->orWhereRaw('LOWER(last_name) LIKE ?', [$term]);
-                if (ctype_digit(trim($term, '%'))) {
-                    $q->orWhere('student_id', trim($term, '%'));
-                }
-            })->orderBy('student_id')->limit(30)->get(['student_id', 'first_name', 'middle_name', 'last_name'])
+            $query = $this->platform()->table('public.students');
+            $this->studentSearch->apply($query, $search);
+
+            return array_values($query->orderBy('student_id')->limit(30)->get(['student_id', 'first_name', 'middle_name', 'last_name'])
                 ->map(fn ($s) => ['type' => 'alumno', 'id' => (string) $s->student_id, 'name' => trim(implode(' ', array_filter([$s->first_name, $s->middle_name, $s->last_name])))])->all());
         }
         $query = $type === 'legacy_cliente' ? $this->legacy()->table('public.clientes') : DB::table('libreria.clientes');

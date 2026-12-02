@@ -107,7 +107,7 @@ test('synchronization preserves customizations and grants newly registered permi
     $this->artisan('access:sync')->assertSuccessful();
     $this->artisan('access:sync')->assertSuccessful();
     expect($role->permissions()->count())->toBe(0)
-        ->and(Role::query()->count())->toBe(3)
+        ->and(Role::query()->count())->toBe(4)
         ->and(Permission::query()->where('code', 'libreria.ventas.nueva')->count())->toBe(1)
         ->and(Role::query()->where('code', 'admin')->sole()->permissions()->where('code', 'libreria.ventas.nueva')->exists())->toBeTrue();
 });

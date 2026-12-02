@@ -124,6 +124,7 @@ export function createTuitionState(options = {}) {
         },
 
         async openTuition() {
+            if (this.registrationRequest) { this.showGenerationNotice('Esta venta corresponde a una solicitud de Registro. Inicia otra venta para cobrar cuotas.'); return; }
             this.tuitionStudentSearch = '';
             this.tuitionStudentPage = 1;
             this.tuitionSelectedFeeIds = [];
@@ -212,6 +213,7 @@ export function createTuitionState(options = {}) {
         },
 
         confirmTuitionFees(continueWithAnotherStudent = false) {
+            if (this.registrationRequest) return;
             const selected = this.selectedTuitionFees;
             if (this.tuitionChoosingStudent || !this.tuitionStudent || !this.tuitionBilling || !selected.length) {
                 return;

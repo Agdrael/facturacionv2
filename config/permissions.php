@@ -32,4 +32,11 @@ foreach (['ver' => 'Consultar recibos propios', 'ver_todos' => 'Consultar recibo
     $catalog['libreria.recibos.'.$action] = $description;
 }
 
+foreach (['ver' => 'Consultar solicitudes propias', 'ver_todas' => 'Consultar todas las solicitudes de Registro', 'crear' => 'Crear solicitudes', 'editar' => 'Editar solicitudes pendientes', 'cancelar' => 'Cancelar solicitudes pendientes', 'descargar' => 'Descargar vales de Registro'] as $action => $description) {
+    $catalog['registro.solicitudes.'.$action] = $description;
+}
+foreach (['ver' => 'Consultar solicitudes pendientes de Registro', 'facturar' => 'Facturar solicitudes de Registro'] as $action => $description) {
+    $catalog['libreria.solicitudes_registro.'.$action] = $description;
+}
+
 return ['catalog' => $catalog];

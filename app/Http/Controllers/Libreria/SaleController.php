@@ -38,6 +38,7 @@ class SaleController extends Controller
             'quoteUrl' => route('libreria.ventas.quote'),
             'generateUrl' => route('libreria.ventas.store'),
             'historyUrl' => route('libreria.ventas.history'),
+            'registrationRequestsUrl' => $request->user()->can('libreria.solicitudes_registro.ver') ? route('libreria.registro.index') : null,
             'dteEnvironment' => config('services.factec.environment', '00'),
             'studentSearchUrl' => route('libreria.alumnos.index'),
             'schoolYear' => $tuition->schoolYear(),

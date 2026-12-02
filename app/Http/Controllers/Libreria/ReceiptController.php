@@ -14,6 +14,7 @@ use App\Services\Libreria\ReceiptSelectionService;
 use App\Services\Libreria\ReceiptService;
 use App\Services\Libreria\ReceiptSourceService;
 use App\Services\Libreria\ReceiptTicketService;
+use App\Services\Libreria\StudentSearchService;
 use App\Services\Libreria\TuitionService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
@@ -118,7 +119,7 @@ class ReceiptController extends Controller
         return response()->json(['data' => $sources->debts($recipient, (int) $year, $data['funding']), 'year' => (int) $year]);
     }
 
-    public function cxc(Request $request, ReceiptSourceService $sources): JsonResponse
+    public function cxc(Request $request, ReceiptSourceService $sources, StudentSearchService $students): JsonResponse
     {
         $this->enabled();
         abort_unless($request->user()->canAny(['libreria.recibos.crear', 'libreria.recibos.conciliar']), 403);
@@ -150,10 +151,12 @@ class ReceiptController extends Controller
             $query->where('c.syear', $data['year']);
         }
         if (trim($data['q'] ?? '') !== '') {
-            $search = '%'.mb_strtolower(trim($data['q'])).'%';
-            $query->where(function ($query) use ($search): void {
-                $query->whereRaw('LOWER(c.custom_275) LIKE ?', [$search])->orWhereRaw('LOWER(s.first_name) LIKE ?', [$search])
-                    ->orWhereRaw('LOWER(s.last_name) LIKE ?', [$search])->orWhere('c.student_id', trim($search, '%'));
+            $search = trim($data['q']);
+            $query->where(function ($query) use ($search, $students): void {
+                $students->apply($query, $search, 's');
+                $query->orWhere(function ($payer) use ($search, $students): void {
+                    $students->whereTextContains($payer, 'c.custom_275', $search);
+                })->orWhere('c.student_id', $search);
             });
         }
         $page = $query->orderByDesc('c.syear')->orderBy('c.student_id')->orderBy('c.item_pago')->paginate(20, ['c.*', 's.first_name', 's.middle_name', 's.last_name', 'b.'.$balanceColumn.' as funding_remaining']);

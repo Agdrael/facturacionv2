@@ -39,6 +39,8 @@ class StoreSaleRequest extends FormRequest
 
         return [
             'requestKey' => ['required', 'uuid'],
+            'registrationRequestId' => ['nullable', 'integer', 'min:1'],
+            'registrationRequestVersion' => ['required_with:registrationRequestId', 'nullable', 'integer', 'min:1'],
             'document' => ['required', 'array:type,date,discount,account,thirdPartyType,thirdPartyDocument'],
             'document.type' => ['required', 'string', Rule::in(self::DOCUMENTOS_SOPORTADOS)],
             'document.date' => ['required', 'date_format:Y-m-d', 'in:'.now('America/El_Salvador')->toDateString()],
@@ -62,7 +64,8 @@ class StoreSaleRequest extends FormRequest
             'client.activity' => ['nullable', 'string', 'min:5', 'max:6'],
             'observation' => ['nullable', 'string', 'max:3000'],
             'items' => ['required', 'array', 'min:1', 'max:200'],
-            'items.*' => ['required', 'array:productId,quantity,netPrice,discount,tuition'],
+            'items.*' => ['required', 'array:productId,quantity,netPrice,discount,tuition,registrationRequestLineId'],
+            'items.*.registrationRequestLineId' => ['required_with:registrationRequestId', 'nullable', 'integer', 'min:1'],
             'items.*.productId' => ['required', 'integer', 'min:1'],
             'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:999999.99', 'decimal:0,2'],
             'items.*.netPrice' => ['nullable', 'numeric', 'min:0', 'max:99999.999999', 'decimal:0,6'],

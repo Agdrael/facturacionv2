@@ -37,6 +37,11 @@
 @endcanany
                 </flux:sidebar.group>
                 <x-admin-sidebar />
+                @can('registro.solicitudes.ver')
+                    <flux:sidebar.group heading="Registro académico" icon="academic-cap" expandable :expanded="request()->routeIs('registro.*')">
+                        <flux:sidebar.item :href="route('registro.solicitudes')" :current="request()->routeIs('registro.*')" wire:navigate>Solicitudes</flux:sidebar.item>
+                    </flux:sidebar.group>
+                @endcan
             </flux:sidebar.nav>
 
             <flux:spacer />

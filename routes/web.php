@@ -10,6 +10,7 @@ use App\Http\Controllers\Libreria\CashReconciliationController;
 use App\Http\Controllers\Libreria\CashRegisterController;
 use App\Http\Controllers\Libreria\LegacyCashBridgeController;
 use App\Http\Controllers\Libreria\ReceiptController;
+use App\Http\Controllers\Libreria\RegistrationRequestController;
 use App\Http\Controllers\Libreria\SaleClientController;
 use App\Http\Controllers\Libreria\SaleController;
 use App\Http\Controllers\Libreria\SaleGenerationController;
@@ -131,6 +132,10 @@ Route::middleware([
     });
 
     Route::livewire('administracion/roles', 'pages::administracion.roles')->middleware('can:administracion.roles.ver')->name('administracion.roles');
+    Route::livewire('registro/solicitudes', 'pages::registro.solicitudes')->middleware('can:registro.solicitudes.ver')->name('registro.solicitudes');
+    Route::get('registro/solicitudes/{registration}/vale', [RegistrationRequestController::class, 'voucher'])->whereNumber('registration')->middleware('can:registro.solicitudes.descargar')->name('registro.solicitudes.vale');
+    Route::get('libreria/solicitudes-registro', [RegistrationRequestController::class, 'index'])->middleware('can:libreria.solicitudes_registro.ver')->name('libreria.registro.index');
+    Route::get('libreria/solicitudes-registro/{registration}', [RegistrationRequestController::class, 'show'])->whereNumber('registration')->middleware('can:libreria.solicitudes_registro.facturar')->name('libreria.registro.show');
     Route::livewire('administracion/usuarios', 'pages::administracion.usuarios')->middleware('can:administracion.usuarios.ver')->name('administracion.usuarios');
 });
 

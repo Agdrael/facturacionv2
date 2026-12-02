@@ -55,7 +55,7 @@ class SaleCalculationService
                 if ($error !== null) {
                     throw ValidationException::withMessages(['items.'.$index => $error]);
                 }
-                $key = 'product:'.$product->getKey();
+                $key = empty($item['registrationRequestLineId']) ? 'product:'.$product->getKey() : 'registration:'.$item['registrationRequestLineId'];
                 if ($product->getAttribute('tipo_prec') === 'V') {
                     $price = (string) ($item['netPrice'] ?? $price);
                 }
@@ -103,6 +103,7 @@ class SaleCalculationService
                 'amount' => (string) $base->minus($itemDiscount)->multipliedBy($factor)->toScale(8, RoundingMode::HalfUp),
                 'finalAmount' => (string) $net->multipliedBy($factor)->toScale(8, RoundingMode::HalfUp),
                 'grossPrice' => (string) BigDecimal::of($price)->multipliedBy($taxable ? '1.13' : '1')->toScale(8, RoundingMode::HalfUp), 'tuition' => $academic,
+                'registrationRequestLineId' => $item['registrationRequestLineId'] ?? null,
             ];
         }
         $exempt = $this->sum($lines, 'amount', false);

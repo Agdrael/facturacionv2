@@ -13,19 +13,24 @@ use Illuminate\Validation\ValidationException;
 
 class SaleService
 {
-    public function __construct(private SaleInventoryService $inventory, private SaleCalculationService $calculator, private SaleDteService $dtes, private CashRegisterService $cash) {}
+    public function __construct(private SaleInventoryService $inventory, private SaleCalculationService $calculator, private SaleDteService $dtes, private CashRegisterService $cash, private RegistrationRequestService $registrations) {}
 
     /** @param array<string, mixed> $data
      * @return array<string, mixed>
      */
-    public function quote(array $data): array
+    public function quote(array $data, ?User $user = null): array
     {
+        $data = $this->registrations->prepareSale($data, $user);
+
         return $this->inventory->withLockedStock($this->stockItems($data), fn (): array => $this->calculator->calculate($data));
     }
 
     /** @param array<string, mixed> $data */
     public function generate(array $data, User $user): int
     {
+        if (! empty($data['registrationRequestId'])) {
+            $this->registrations->authorizeBilling($user);
+        }
         foreach ($data['items'] as $item) {
             if (($item['tuition'] ?? null) !== null && config('libreria.academic_payment_timing') !== 'api') {
                 throw ValidationException::withMessages(['items' => 'La generación de DTE con colegiaturas está pendiente de definir cuándo se aplicará el pago en la plataforma.']);
@@ -48,6 +53,7 @@ class SaleService
             }
 
             $sessionId = $this->cash->saleSession($user);
+            $data = $this->registrations->prepareSale($data, $user, true);
 
             return $this->inventory->withLockedStock($this->stockItems($data), function (array $allocations) use ($data, $user, $hash, $sessionId): int {
                 $calculation = $this->calculator->calculate($data);
@@ -97,6 +103,7 @@ class SaleService
                         'porcentaje_descuento' => $line['discountPercent'], 'valor_descuento' => $line['netDiscount'],
                         'valor_final' => (string) BigDecimal::of($line['netAmount'])->multipliedBy($line['taxable'] ? '1.13' : '1')->toScale(8, RoundingMode::HalfUp),
                         'cuenta_cargo' => $debitAccount, 'cuenta_abono' => $line['incomeAccount'], 'origen' => $line['origin'], 'created_at' => now(), 'updated_at' => now(),
+                        ...(empty($line['registrationRequestLineId']) ? [] : ['registro_solicitud_detalle_id' => $line['registrationRequestLineId']]),
                     ]);
                     if ($line['tuition'] !== null) {
                         $fee = $line['tuition'];
@@ -106,13 +113,16 @@ class SaleService
                 }
                 $inventoryId = $this->inventory->recordDocument($allocations, $prices, $data['document']['type'], $uuid, $data['document']['date'], (string) $user->id);
 
-                return DB::table('libreria.venta_dtes')->insertGetId([
+                $journalId = DB::table('libreria.venta_dtes')->insertGetId([
                     'venta_id' => $saleId, 'user_id' => $user->id, 'request_key' => $data['requestKey'], 'request_hash' => $hash,
                     'codigo_generacion' => $uuid, 'numero_control' => $number, 'documento' => json_encode($document, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION),
                     'cliente' => json_encode($data['client'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
                     'pagos' => json_encode(['received' => $data['payments'], 'paid' => (string) $paid, 'change' => $calculation['change']], JSON_THROW_ON_ERROR),
                     'inventario_doc_id' => $inventoryId, 'created_at' => now(), 'updated_at' => now(),
                 ]);
+                $this->registrations->complete($data, $journalId, $user, $calculation);
+
+                return $journalId;
             });
         }, 3);
     }

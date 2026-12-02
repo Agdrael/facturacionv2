@@ -184,10 +184,30 @@
 <flux:modal name="sale-requests" data-theme="light" class="sale-dialog" aria-labelledby="sale-requests-title">
     <div class="flex flex-col gap-5">
         <div class="sale-modal-heading"><p class="sale-label">Importar a la venta</p><h2 id="sale-requests-title" class="mt-1 text-xl font-semibold tracking-tight">Solicitudes <span x-text="requestSource"></span></h2></div>
-        <div class="rounded-xl border border-dashed border-zinc-300 px-6 py-12 text-center dark:border-brand-paper/15"><flux:icon.inbox class="mx-auto size-8 text-zinc-400" /><p class="mt-4 text-sm font-semibold">Bandeja lista para integrar</p><p class="mx-auto mt-2 max-w-sm text-xs leading-5 text-zinc-500 dark:text-zinc-400">Aquí podrás seleccionar las solicitudes de <span x-text="requestSource"></span> y traer sus conceptos al detalle de la venta.</p></div>
+        <div x-show="requestSource === 'Registro'" class="space-y-4">
+            <flux:input icon="magnifying-glass" x-model="registrationSearch" x-on:input.debounce.350ms="searchRegistrationRequests()" placeholder="Buscar por folio, alumno o carnet…" maxlength="100" />
+            <p x-show="registrationLoading" class="text-sm text-zinc-500">Consultando solicitudes…</p><p x-show="registrationError" x-text="registrationError" class="rounded-xl bg-red-50 p-4 text-sm text-red-700" role="alert"></p>
+            <div class="max-h-[55vh] space-y-3 overflow-y-auto">
+                <template x-for="request in registrationRequests" :key="request.id">
+                    <article class="rounded-xl border border-zinc-200 p-4">
+                        <div class="flex items-start justify-between gap-3"><div><p class="text-sm font-semibold" x-text="`REG-${String(request.id).padStart(6,'0')} · ${request.student_name}`"></p><p class="mt-1 text-xs text-zinc-500" x-text="`${request.student_code || 'Captura manual'} · Solicitado por ${request.requester_name}`"></p></div><flux:button size="sm" variant="primary" x-on:click="selectRegistrationRequest(request.id)" x-bind:disabled="registrationLoading">Cargar</flux:button></div>
+                        <div class="mt-3 space-y-2 border-t border-zinc-100 pt-3"><template x-for="(detail, index) in request.details" :key="index"><div><p class="text-xs font-medium" x-text="`${detail.quantity} × ${detail.name}`"></p><p x-show="detail.observation" class="mt-1 whitespace-pre-line text-xs text-zinc-500" x-text="detail.observation"></p></div></template></div>
+                        <div x-show="request.observation" class="mt-3 rounded-lg bg-brand-yellow/10 p-3"><p class="text-xs font-semibold">Observaciones de la solicitud</p><p class="mt-1 whitespace-pre-line break-words text-sm" x-text="request.observation"></p></div>
+                    </article>
+                </template>
+                <p x-show="!registrationLoading && !registrationError && !registrationRequests.length" class="rounded-xl border border-dashed border-zinc-300 p-10 text-center text-sm text-zinc-500">No hay solicitudes pendientes con esta búsqueda.</p>
+            </div>
+            <div class="flex items-center justify-between"><p class="text-xs text-zinc-500" x-text="`Página ${registrationPage} de ${registrationPages}`"></p><div class="flex gap-2"><flux:button size="xs" x-bind:disabled="registrationLoading || registrationPage <= 1" x-on:click="searchRegistrationRequests(registrationPage - 1)">Anterior</flux:button><flux:button size="xs" x-bind:disabled="registrationLoading || registrationPage >= registrationPages" x-on:click="searchRegistrationRequests(registrationPage + 1)">Siguiente</flux:button></div></div>
+        </div>
+        <div x-show="requestSource !== 'Registro'" class="rounded-xl border border-dashed border-zinc-300 px-6 py-12 text-center dark:border-brand-paper/15"><flux:icon.inbox class="mx-auto size-8 text-zinc-400" /><p class="mt-4 text-sm font-semibold">Bandeja lista para integrar</p><p class="mx-auto mt-2 max-w-sm text-xs leading-5 text-zinc-500 dark:text-zinc-400">Aquí podrás seleccionar las solicitudes de <span x-text="requestSource"></span> y traer sus conceptos al detalle de la venta.</p></div>
         <div class="flex justify-end"><flux:modal.close><flux:button>Volver a la venta</flux:button></flux:modal.close></div>
     </div>
 </flux:modal>
+
+<x-catalog-notice name="sale-registration-replace" title="Comenzar una venta para Registro">
+    La venta actual contiene productos o un comprobante generado. Se limpiará este formulario para cargar la solicitud seleccionada; los documentos ya emitidos conservarán su historial.
+    <x-slot:actions><div class="flex flex-wrap justify-end gap-3"><flux:modal.close><flux:button type="button" x-on:click="pendingRegistration = null">Volver</flux:button></flux:modal.close><flux:button type="button" variant="primary" x-on:click="confirmRegistrationReplacement()">Comenzar y cargar solicitud</flux:button></div></x-slot:actions>
+</x-catalog-notice>
 
 <flux:modal name="sale-reset" data-theme="light" class="max-w-sm" aria-labelledby="sale-reset-title">
     <div class="flex flex-col gap-4"><h2 id="sale-reset-title" class="pe-6 text-lg font-semibold">¿Comenzar una nueva venta?</h2><p class="text-sm leading-6 text-zinc-500 dark:text-zinc-400">Se limpiarán los productos, los datos del cliente y los pagos de esta vista previa.</p><div class="flex justify-end gap-2"><flux:modal.close><flux:button>Cancelar</flux:button></flux:modal.close><flux:button variant="primary" x-on:click="newSale()">Nueva venta</flux:button></div></div>

@@ -14,7 +14,7 @@ use Illuminate\Validation\ValidationException;
 
 class TuitionService
 {
-    public function __construct(private TuitionProductService $products, private AcademicEnrollmentService $enrollments, private AcademicIncomeAccountService $accounts) {}
+    public function __construct(private TuitionProductService $products, private AcademicEnrollmentService $enrollments, private AcademicIncomeAccountService $accounts, private StudentSearchService $studentSearch) {}
 
     public const RESPONSIBLES = ['custom_275', 'custom_300', 'custom_304', 'clientes_varios', 'beca', 'bienhechor'];
 
@@ -37,12 +37,6 @@ class TuitionService
 
     private const DOCUMENT_TYPES = [
         'dui' => '13', 'nit' => '36', 'carnet de residente' => '02', 'pasaporte' => '03', 'otro' => '37',
-    ];
-
-    private const SEARCH_DIACRITICS = [
-        'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u', 'ñ' => 'n',
-        'Á' => 'A', 'É' => 'E', 'Í' => 'I', 'Ó' => 'O', 'Ú' => 'U', 'Ü' => 'U', 'Ñ' => 'N',
-        "\u{0301}" => '', "\u{0308}" => '', "\u{0303}" => '',
     ];
 
     public function schoolYear(): int
@@ -70,20 +64,9 @@ class TuitionService
     public function students(string $search, int $page, ?int $year = null): LengthAwarePaginator
     {
         $year = $this->resolveSchoolYear($year);
-        $students = $this->studentQuery($year)
-            ->when($search !== '', function (Builder $query) use ($search): void {
-                $query->where(function (Builder $query) use ($search): void {
-                    if (ctype_digit($search)) {
-                        $query->where('students.student_id', $search);
-                    } else {
-                        foreach (preg_split('/\s+/u', $search) ?: [] as $word) {
-                            $query->where(function (Builder $part) use ($word): void {
-                                $this->whereStudentNameContains($part, $word);
-                            });
-                        }
-                    }
-                });
-            })
+        $query = $this->studentQuery($year);
+        $this->studentSearch->apply($query->getQuery(), $search);
+        $students = $query
             ->orderBy('students.last_name')->orderBy('students.first_name')->orderBy('students.student_id')
             ->paginate(10, ['*'], 'page', $page);
 
@@ -91,21 +74,6 @@ class TuitionService
             $students->getCollection()->map(fn (Estudiante $student): array => $this->studentData($student)),
             $students->total(), $students->perPage(), $students->currentPage(), $students->getOptions(),
         );
-    }
-
-    /** @param Builder<Estudiante> $query */
-    private function whereStudentNameContains(Builder $query, string $word): void
-    {
-        $search = '%'.Str::lower(strtr($word, self::SEARCH_DIACRITICS)).'%';
-        foreach (['"students"."first_name"', '"students"."middle_name"', '"students"."last_name"'] as $expression) {
-            $bindings = [];
-            foreach (self::SEARCH_DIACRITICS as $accent => $letter) {
-                $expression = 'REPLACE('.$expression.', ?, ?)';
-                $bindings[] = $accent;
-                $bindings[] = $letter;
-            }
-            $query->orWhereRaw('LOWER('.$expression.') LIKE ?', [...$bindings, $search]);
-        }
     }
 
     /** @return array<string, mixed> */

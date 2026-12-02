@@ -24,6 +24,26 @@ require_once __DIR__.'/../../../../Fixtures/ReceiptDatabase.php';
 
 uses(TestCase::class);
 
+test('receipt student and academic CXC searches share accent insensitive full name matching', function () {
+    prepareReceipts($this);
+    $debt = receiptAcademicDebt('50.00');
+    $platform = DB::connection('plataforma');
+    $platform->table('public.students')->where('student_id', 501)->update([
+        'first_name' => 'JOSUÉ', 'middle_name' => 'Ángel', 'last_name' => 'Peña',
+    ]);
+    $platform->table('public.cxc')->where('id', $debt['id'])->update(['custom_275' => 'María Gómez']);
+    $platform->table('public.cxc')->insert(['student_id' => '501', 'item_pago' => '3', 'syear' => 2025,
+        'monto' => 50, 'parciales' => 50, 'facturado' => true, 'recibo' => true]);
+    $platform->table('public.saldo_pagos')->insert(['id_saldo' => 9999, 'student_id' => '501', 'mes' => 3, 'syear' => 2025, 'saldo' => 50]);
+
+    $this->getJson(route('libreria.recibos.recipients', ['type' => 'alumno', 'q' => 'josue angel pena']))
+        ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.name', 'JOSUÉ Ángel Peña');
+    foreach (['josue angel pena', 'maria gomez', '501'] as $search) {
+        $this->getJson(route('libreria.recibos.cxc', ['q' => $search, 'year' => 2025, 'funding' => 'normal']))
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.cxcId', $debt['id']);
+    }
+});
+
 beforeEach(function () {
     $this->withoutVite();
 });

@@ -24,7 +24,7 @@ class SaleGenerationController extends Controller
     public function quote(StoreSaleRequest $request, SaleService $sales, CashRegisterService $cash): JsonResponse
     {
         DB::transaction(fn () => $cash->saleSession($request->user()));
-        $quote = $sales->quote($request->validated());
+        $quote = $sales->quote($request->validated(), $request->user());
 
         return response()->json(['total' => $quote['total']]);
     }
