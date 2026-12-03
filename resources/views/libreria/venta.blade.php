@@ -42,11 +42,16 @@
                     </div>
                     <div class="flex gap-1">
                         @can('libreria.solicitudes_registro.ver')<flux:button size="xs" variant="ghost" x-on:click="openRegistrationRequests()">Solicitudes Registro</flux:button>@endcan
-                        <flux:button size="xs" variant="ghost" x-on:click="requestSource = 'CFP'; $flux.modal('sale-requests').show()">Solicitudes CFP</flux:button>
+                        @can('libreria.solicitudes_cfp.ver')<flux:button size="xs" variant="ghost" x-on:click="openCfpRequests()">Solicitudes CFP</flux:button>@endcan
                     </div>
                 </div>
 
                 <div class="flex shrink-0 flex-col gap-2 border-b border-zinc-200 p-3 dark:border-brand-paper/10">
+                    <div x-show="cfpRequest" x-cloak class="rounded-xl border border-brand-yellow/40 bg-brand-yellow/10 p-3 text-xs">
+                        <p class="font-semibold" x-text="cfpRequest ? `Solicitud CFP-${String(cfpRequest.id).padStart(6, '0')} · ${cfpRequest.person.name}` : ''"></p>
+                        <p class="mt-1 text-zinc-500">Conceptos, cantidades, precios y descuento definidos por CFP. Para corregirlos, edita la solicitud en CFP.</p>
+                        <p x-show="cfpRequest?.observation" class="mt-2 whitespace-pre-line" x-text="cfpRequest?.observation"></p>
+                    </div>
                     <div x-show="registrationRequest" x-cloak class="rounded-xl border border-brand-yellow/40 bg-brand-yellow/10 p-3 text-xs">
                         <p class="font-semibold" x-text="registrationRequest ? `Solicitud REG-${String(registrationRequest.id).padStart(6, '0')} · ${registrationRequest.student.name}` : ''"></p>
                         <p class="mt-1 text-zinc-500">Conceptos y cantidades protegidos. Registro debe corregir cualquier cambio.</p>
@@ -54,7 +59,7 @@
                     </div>
                     <form class="flex gap-2" x-on:submit.prevent="quickAdd()">
                         <flux:input size="sm" icon="magnifying-glass" x-model="quickSearch" maxlength="100" placeholder="Busca por código o nombre del producto…" aria-label="Código o nombre del producto" class="flex-1" />
-                        <flux:button type="submit" size="sm" variant="primary" icon="plus" x-bind:disabled="quickProductLoading || !!registrationRequest"><span x-text="quickProductLoading ? 'Buscando…' : 'Agregar'"></span></flux:button>
+                        <flux:button type="submit" size="sm" variant="primary" icon="plus" x-bind:disabled="quickProductLoading || !!(registrationRequest || cfpRequest)"><span x-text="quickProductLoading ? 'Buscando…' : 'Agregar'"></span></flux:button>
                     </form>
                     <div class="flex flex-wrap items-center gap-2">
                         <flux:button size="xs" icon="shopping-bag" x-on:click="openCatalog('productos')">Productos / Servicios</flux:button>
@@ -73,11 +78,11 @@
                                 <tr class="group hover:bg-brand-yellow/[0.025]">
                                     <td class="min-w-36">
                                         <div class="text-[13px] font-medium" x-text="item.name"></div>
-                                        <p x-show="item.registrationObservation" class="mt-1 max-w-sm whitespace-pre-line text-xs text-zinc-500" x-text="item.registrationObservation"></p>
+                                        <p x-show="item.registrationObservation || item.cfpObservation" class="mt-1 max-w-sm whitespace-pre-line text-xs text-zinc-500" x-text="item.registrationObservation || item.cfpObservation"></p>
                                         <div x-show="item.tuition" class="mt-1 max-w-60 truncate text-[10px] text-zinc-500" x-text="item.tuition ? `${item.tuition.studentName} · ${item.tuition.studentCode}` : ''" :title="item.tuition ? `${item.tuition.studentName} · ${item.tuition.studentCode} · ${item.tuition.responsibleLabel}` : ''"></div>
                                         <div class="mt-1 flex items-center gap-2 text-[10px] text-zinc-500 dark:text-zinc-400"><span class="font-mono" x-text="item.code"></span><span class="size-0.5 rounded-full bg-current"></span><span x-text="item.taxable ? 'Gravado · IVA incluido' : 'Exento'"></span></div>
                                     </td>
-                                    <td class="text-center"><input class="sale-number" type="number" min="0.01" step="0.01" x-model.number="item.quantity" x-bind:readonly="!!item.tuition || !!item.registrationRequestLineId" x-bind:max="item.productType === 'B' ? Number(item.stock?.total || 0) : null" :aria-label="`Cantidad de ${item.name}`" x-on:change="changeProductQuantity(item)" /></td>
+                                    <td class="text-center"><input class="sale-number" type="number" min="0.01" step="0.01" x-model.number="item.quantity" x-bind:readonly="!!item.tuition || !!(item.registrationRequestLineId || item.cfpRequestLineId)" x-bind:max="item.productType === 'B' ? Number(item.stock?.total || 0) : null" :aria-label="`Cantidad de ${item.name}`" x-on:change="changeProductQuantity(item)" /></td>
                                     <td class="text-right text-[13px] tabular-nums text-zinc-600 dark:text-zinc-300">
                                         <template x-if="!canEditPrice(item)"><span x-text="money(item.price)"></span></template>
                                         <template x-if="canEditPrice(item)">
@@ -88,10 +93,10 @@
                                             </div>
                                         </template>
                                     </td>
-                                    <td class="text-center"><input class="sale-number w-14!" type="number" min="0" max="100" step="0.01" x-model.number="item.discount" x-bind:readonly="!canDiscount(item)" :aria-label="`Descuento de ${item.name}`" x-on:change="item.discount = canDiscount(item) ? Math.min(100, Math.max(0, Number(item.discount) || 0)) : 0" /></td>
+                                    <td class="text-center"><input class="sale-number w-14!" type="number" min="0" max="100" step="0.01" x-model.number="item.discount" x-bind:readonly="!canDiscount(item) || !!cfpRequest" :aria-label="`Descuento de ${item.name}`" x-on:change="item.discount = canDiscount(item) ? Math.min(100, Math.max(0, Number(item.discount) || 0)) : 0" /></td>
                                     <td class="whitespace-nowrap text-right text-[13px] font-medium tabular-nums" :class="lineDiscount(item) + lineGeneralDiscount(item) > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-zinc-400'" x-text="lineDiscount(item) + lineGeneralDiscount(item) > 0 ? '− ' + money(lineDiscount(item) + lineGeneralDiscount(item)) : '—'" title="Descuento del producto más su descuento general"></td>
                                     <td class="text-right text-[13px] font-semibold tabular-nums" x-text="money(lineTotal(item))"></td>
-                                    <td class="w-10"><flux:button size="xs" variant="ghost" icon="x-mark" x-on:click="removeProduct(item.id)" x-bind:disabled="!!registrationRequest" x-bind:aria-label="`Quitar ${item.name}`" /></td>
+                                    <td class="w-10"><flux:button size="xs" variant="ghost" icon="x-mark" x-on:click="removeProduct(item.id)" x-bind:disabled="!!(registrationRequest || cfpRequest)" x-bind:aria-label="`Quitar ${item.name}`" /></td>
                                 </tr>
                             </template>
                         </tbody>

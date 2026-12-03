@@ -44,4 +44,11 @@ foreach (['ver' => 'Consultar solicitudes pendientes de Registro', 'facturar' =>
     $catalog['libreria.solicitudes_registro.'.$action] = $description;
 }
 
+foreach (['ver' => 'Consultar solicitudes propias de CFP', 'ver_todas' => 'Consultar todas las solicitudes de CFP', 'crear' => 'Crear solicitudes de CFP', 'editar' => 'Editar solicitudes pendientes de CFP', 'cancelar' => 'Cancelar solicitudes pendientes de CFP', 'descargar' => 'Descargar vales de CFP'] as $action => $description) {
+    $catalog['cfp.solicitudes.'.$action] = $description;
+}
+foreach (['ver' => 'Consultar solicitudes pendientes de CFP', 'facturar' => 'Facturar solicitudes de CFP'] as $action => $description) {
+    $catalog['libreria.solicitudes_cfp.'.$action] = $description;
+}
+
 return ['catalog' => $catalog];

@@ -18,7 +18,7 @@ class AccessControlService
             foreach (config('permissions.catalog', []) as $code => $description) {
                 Permission::query()->updateOrCreate(['code' => $code], ['description' => $description]);
             }
-            foreach (['admin' => 'Admin', 'contador' => 'Contador', 'libreria' => 'Librería', 'registro' => 'Registro académico'] as $code => $name) {
+            foreach (['admin' => 'Admin', 'contador' => 'Contador', 'libreria' => 'Librería', 'registro' => 'Registro académico', 'cfp' => 'CFP'] as $code => $name) {
                 $role = Role::query()->firstOrCreate(['code' => $code], ['name' => $name]);
                 if ($code !== 'admin' && ! $role->wasRecentlyCreated) {
                     continue;
@@ -28,6 +28,8 @@ class AccessControlService
                     $codes = array_values(array_filter($codes, fn (string $permission): bool => str_starts_with($permission, 'contaduria.') || in_array($permission, ['libreria.ventas.ver', 'libreria.ventas.invalidar'], true)));
                 } elseif ($code === 'libreria') {
                     $codes = array_values(array_filter($codes, fn (string $permission): bool => str_starts_with($permission, 'libreria.ventas.') && $permission !== 'libreria.ventas.invalidar'));
+                } elseif ($code === 'cfp') {
+                    $codes = array_values(array_filter($codes, fn (string $permission): bool => str_starts_with($permission, 'cfp.solicitudes.') && $permission !== 'cfp.solicitudes.ver_todas'));
                 } elseif ($code === 'registro') {
                     $codes = array_values(array_filter($codes, fn (string $permission): bool => str_starts_with($permission, 'registro.solicitudes.') && $permission !== 'registro.solicitudes.ver_todas'));
                 }
@@ -68,7 +70,7 @@ class AccessControlService
     {
         DB::transaction(function () use ($id): void {
             $role = Role::query()->lockForUpdate()->findOrFail($id);
-            if (in_array($role->code, ['admin', 'contador', 'libreria', 'registro'], true)) {
+            if (in_array($role->code, ['admin', 'contador', 'libreria', 'registro', 'cfp'], true)) {
                 throw ValidationException::withMessages(['role' => 'Los roles iniciales no se pueden eliminar.']);
             }
             if ($role->users()->exists()) {

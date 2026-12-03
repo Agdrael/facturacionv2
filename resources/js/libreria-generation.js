@@ -15,11 +15,13 @@ export function createGenerationState() {
         generationBase() {
             const clientKeys = ['id', 'name', 'documentType', 'document', 'nrc', 'address', 'department', 'district', 'municipality', 'email', 'phone', 'phone2', 'activity'];
             return {
+                ...(this.cfpRequest ? { cfpRequestId: this.cfpRequest.id, cfpRequestVersion: this.cfpRequest.version } : {}),
                 ...(this.registrationRequest ? { registrationRequestId: this.registrationRequest.id, registrationRequestVersion: this.registrationRequest.version } : {}),
                 document: Object.fromEntries(['type', 'date', 'discount', 'account', 'thirdPartyType', 'thirdPartyDocument'].map(key => [key, this.document[key]])),
                 client: Object.fromEntries(clientKeys.map(key => [key, this.client[key] ?? null])),
                 observation: this.observation, operation: String(this.operation), installments: this.installments, term: this.term,
-                items: this.items.map(item => ({ productId: item.productId, quantity: String(item.quantity), netPrice: item.netPrice ?? null, discount: item.discount || 0,
+                items: this.items.map(item => ({ productId: item.productId, quantity: String(item.quantity), netPrice: item.cfpRequestLineId ? null : item.netPrice ?? null, discount: item.discount || 0,
+                    ...(item.cfpRequestLineId ? { cfpRequestLineId: item.cfpRequestLineId } : {}),
                     ...(item.registrationRequestLineId ? { registrationRequestLineId: item.registrationRequestLineId } : {}),
                     tuition: item.tuition ? { ...Object.fromEntries(['studentId', 'balanceId', 'fundingType', 'responsibleType'].map(key => [key, String(item.tuition[key])])),
                         ...(item.tuition.schoolYear == null ? {} : { schoolYear: String(item.tuition.schoolYear) }) } : null })),

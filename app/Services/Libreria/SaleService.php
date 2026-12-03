@@ -13,7 +13,7 @@ use Illuminate\Validation\ValidationException;
 
 class SaleService
 {
-    public function __construct(private SaleInventoryService $inventory, private SaleCalculationService $calculator, private SaleDteService $dtes, private CashRegisterService $cash, private RegistrationRequestService $registrations) {}
+    public function __construct(private SaleInventoryService $inventory, private SaleCalculationService $calculator, private SaleDteService $dtes, private CashRegisterService $cash, private RegistrationRequestService $registrations, private CfpRequestService $cfp) {}
 
     /** @param array<string, mixed> $data
      * @return array<string, mixed>
@@ -21,6 +21,7 @@ class SaleService
     public function quote(array $data, ?User $user = null): array
     {
         $data = $this->registrations->prepareSale($data, $user);
+        $data = $this->cfp->prepareSale($data, $user);
 
         return $this->inventory->withLockedStock($this->stockItems($data), fn (): array => $this->calculator->calculate($data));
     }
@@ -30,6 +31,9 @@ class SaleService
     {
         if (! empty($data['registrationRequestId'])) {
             $this->registrations->authorizeBilling($user);
+        }
+        if (! empty($data['cfpRequestId'])) {
+            $this->cfp->authorizeBilling($user);
         }
         foreach ($data['items'] as $item) {
             if (($item['tuition'] ?? null) !== null && config('libreria.academic_payment_timing') !== 'api') {
@@ -54,6 +58,7 @@ class SaleService
 
             $sessionId = $this->cash->saleSession($user);
             $data = $this->registrations->prepareSale($data, $user, true);
+            $data = $this->cfp->prepareSale($data, $user, true);
 
             return $this->inventory->withLockedStock($this->stockItems($data), function (array $allocations) use ($data, $user, $hash, $sessionId): int {
                 $calculation = $this->calculator->calculate($data);
@@ -104,12 +109,16 @@ class SaleService
                         'valor_final' => (string) BigDecimal::of($line['netAmount'])->multipliedBy($line['taxable'] ? '1.13' : '1')->toScale(8, RoundingMode::HalfUp),
                         'cuenta_cargo' => $debitAccount, 'cuenta_abono' => $line['incomeAccount'], 'origen' => $line['origin'], 'created_at' => now(), 'updated_at' => now(),
                         ...(empty($line['registrationRequestLineId']) ? [] : ['registro_solicitud_detalle_id' => $line['registrationRequestLineId']]),
+                        ...(empty($line['cfpRequestLineId']) ? [] : ['cfp_solicitud_detalle_id' => $line['cfpRequestLineId']]),
                     ]);
                     if ($line['tuition'] !== null) {
                         $fee = $line['tuition'];
                         DB::table('libreria.venta_cuotas')->insert(['venta_id' => $saleId, 'saldo_id' => $fee['balanceId'], 'financiamiento' => $fee['fundingType'],
                             'carnet_estudiante' => $fee['studentId'], 'anio' => $fee['schoolYear'], 'mes' => $fee['month'], 'monto' => $line['netAmount'], 'ambiente' => $document['identificacion']['ambiente']]);
                     }
+                }
+                if (! empty($data['cfpRequestId'])) {
+                    $prices = $this->cfp->inventoryPrices($calculation['lines']);
                 }
                 $inventoryId = $this->inventory->recordDocument($allocations, $prices, $data['document']['type'], $uuid, $data['document']['date'], (string) $user->id);
 
@@ -121,6 +130,7 @@ class SaleService
                     'inventario_doc_id' => $inventoryId, 'created_at' => now(), 'updated_at' => now(),
                 ]);
                 $this->registrations->complete($data, $journalId, $user, $calculation);
+                $this->cfp->complete($data, $journalId, $user, $calculation);
 
                 return $journalId;
             });

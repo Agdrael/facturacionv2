@@ -48,6 +48,11 @@
                         <flux:sidebar.item :href="route('registro.solicitudes')" :current="request()->routeIs('registro.*')" wire:navigate>Solicitudes</flux:sidebar.item>
                     </flux:sidebar.group>
                 @endcan
+                @can('cfp.solicitudes.ver')
+                    <flux:sidebar.group heading="CFP" icon="academic-cap" expandable :expanded="request()->routeIs('cfp.*')">
+                        <flux:sidebar.item :href="route('cfp.solicitudes')" :current="request()->routeIs('cfp.*')" wire:navigate>Solicitudes</flux:sidebar.item>
+                    </flux:sidebar.group>
+                @endcan
             </flux:sidebar.nav>
 
             <flux:spacer />

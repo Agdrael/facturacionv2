@@ -1,5 +1,6 @@
 import { createTuitionState } from './libreria-tuition.js';
 import { createGenerationState } from './libreria-generation.js';
+import { createCfpState } from './libreria-cfp.js';
 import { createRegistrationState } from './libreria-registration.js';
 
 function emptyClient() {
@@ -76,7 +77,7 @@ export function createSaleWorkspace(options = {}) {
         },
 
         get hasBillingClient() {
-            return Boolean(this.client.id || this.client.academicResponsible);
+            return Boolean(this.client.id || this.client.academicResponsible || (this.cfpRequest && this.client.name?.trim()));
         },
 
         get needsFiscalClient() {
@@ -99,7 +100,7 @@ export function createSaleWorkspace(options = {}) {
         },
 
         get hasBillingDraft() {
-            return Boolean(this.clientDraft.id || this.clientDraft.academicResponsible);
+            return Boolean(this.clientDraft.id || this.clientDraft.academicResponsible || (this.cfpRequest && this.clientDraft.name?.trim()));
         },
 
         get availableDistricts() {
@@ -186,7 +187,7 @@ export function createSaleWorkspace(options = {}) {
         },
 
         canEditPrice(item) {
-            return !item.tuition && !item.registrationRequestLineId && item.priceType === 'V';
+            return !item.tuition && !item.registrationRequestLineId && !item.cfpRequestLineId && item.priceType === 'V';
         },
 
         changeProductPrice(item, value, notify = true) {
@@ -246,7 +247,7 @@ export function createSaleWorkspace(options = {}) {
         },
 
         openCatalog(category = 'productos', search = '') {
-            if (this.registrationRequest) { this.showGenerationNotice('Los conceptos de esta solicitud solo pueden corregirse en Registro. Inicia una nueva venta para agregar otros productos.'); return; }
+            if (this.registrationRequest || this.cfpRequest) { this.showGenerationNotice('Los conceptos de esta solicitud solo pueden corregirse en su módulo de solicitudes. Inicia una nueva venta para agregar otros productos.'); return; }
             if (!['productos', 'paquetes'].includes(category)) {
                 return;
             }
@@ -293,7 +294,7 @@ export function createSaleWorkspace(options = {}) {
         },
 
         addProduct(product, quantityToAdd = null) {
-            if (this.registrationRequest) return;
+            if (this.registrationRequest || this.cfpRequest) return;
             if (product.canSelect === false) return;
             const item = this.items.find(item => item.id === product.id);
             const stock = product.stock || item?.stock;
@@ -323,7 +324,7 @@ export function createSaleWorkspace(options = {}) {
         },
 
         async addPackage(selected) {
-            if (this.registrationRequest) return;
+            if (this.registrationRequest || this.cfpRequest) return;
             if (this.packageAdding || !selected.canSelect) return;
             const sequence = ++this.packageRequestSequence;
             this.packageAdding = true;
@@ -369,7 +370,7 @@ export function createSaleWorkspace(options = {}) {
         },
 
         changeProductQuantity(item) {
-            if (item.registrationRequestLineId) { item.quantity = item.requestedQuantity; return; }
+            if (item.registrationRequestLineId || item.cfpRequestLineId) { item.quantity = item.requestedQuantity; return; }
             const requested = Math.max(0.01, Number(item.quantity) || 1);
             const available = this.stockLimit(item);
             item.quantity = item.tuition ? 1 : Math.min(requested, available);
@@ -379,7 +380,7 @@ export function createSaleWorkspace(options = {}) {
         },
 
         async quickAdd() {
-            if (this.registrationRequest) { this.showGenerationNotice('Los conceptos de la solicitud están protegidos. Inicia otra venta para agregar productos.'); return; }
+            if (this.registrationRequest || this.cfpRequest) { this.showGenerationNotice('Los conceptos de la solicitud están protegidos. Inicia otra venta para agregar productos.'); return; }
             if (this.quickProductLoading) return;
             const search = this.quickSearch.trim();
             if (!search) {
@@ -410,7 +411,7 @@ export function createSaleWorkspace(options = {}) {
         },
 
         removeProduct(id) {
-            if (this.registrationRequest) return;
+            if (this.registrationRequest || this.cfpRequest) return;
             this.items = this.items.filter(item => item.id !== id);
             this.paymentNotice = '';
         },
@@ -599,6 +600,7 @@ export function createSaleWorkspace(options = {}) {
             this.catalogError = '';
             this.items = [];
             this.resetRegistration();
+            this.resetCfp();
             this.client = initialClient();
             this.clientIsDefault = Boolean(options.defaultClient?.id);
             this.clientDraft = {};
@@ -618,6 +620,7 @@ export function createSaleWorkspace(options = {}) {
 
     Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createGenerationState()));
     Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createRegistrationState()));
+    Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createCfpState()));
     return Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createTuitionState(options)));
 }
 

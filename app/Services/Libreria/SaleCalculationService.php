@@ -55,8 +55,10 @@ class SaleCalculationService
                 if ($error !== null) {
                     throw ValidationException::withMessages(['items.'.$index => $error]);
                 }
-                $key = empty($item['registrationRequestLineId']) ? 'product:'.$product->getKey() : 'registration:'.$item['registrationRequestLineId'];
-                if ($product->getAttribute('tipo_prec') === 'V') {
+                $key = ! empty($item['cfpRequestLineId']) ? 'cfp:'.$item['cfpRequestLineId'] : (empty($item['registrationRequestLineId']) ? 'product:'.$product->getKey() : 'registration:'.$item['registrationRequestLineId']);
+                if (! empty($data['cfpRequestId']) && isset($item['_cfpNetPrice'])) {
+                    $price = $item['_cfpNetPrice'];
+                } elseif ($product->getAttribute('tipo_prec') === 'V') {
                     $price = (string) ($item['netPrice'] ?? $price);
                 }
             }
@@ -95,7 +97,7 @@ class SaleCalculationService
                 'productId' => (int) $product->getKey(), 'code' => (string) $product->getAttribute('codigo'), 'name' => $name,
                 'quantity' => $quantity, 'netPrice' => $price, 'taxable' => $taxable,
                 'productType' => (string) $product->getAttribute('tipo_prod'), 'unit' => $unit,
-                'incomeAccount' => $incomeAccount, 'origin' => (string) ($product->getAttribute('grupo') ?: OrigenVenta::LIBRERIA->value),
+                'incomeAccount' => $incomeAccount, 'origin' => ! empty($data['cfpRequestId']) ? OrigenVenta::CFP->value : (string) ($product->getAttribute('grupo') ?: OrigenVenta::LIBRERIA->value),
                 'discountPercent' => (string) $discount, 'netDiscount' => (string) $itemDiscount->plus($globalDiscount),
                 'itemDiscount' => (string) $itemDiscount->multipliedBy($factor)->toScale(8, RoundingMode::HalfUp),
                 'globalDiscount' => (string) $globalDiscount->multipliedBy($factor)->toScale(8, RoundingMode::HalfUp),
@@ -104,19 +106,31 @@ class SaleCalculationService
                 'finalAmount' => (string) $net->multipliedBy($factor)->toScale(8, RoundingMode::HalfUp),
                 'grossPrice' => (string) BigDecimal::of($price)->multipliedBy($taxable ? '1.13' : '1')->toScale(8, RoundingMode::HalfUp), 'tuition' => $academic,
                 'registrationRequestLineId' => $item['registrationRequestLineId'] ?? null,
+                'cfpRequestLineId' => $item['cfpRequestLineId'] ?? null,
             ];
         }
+        $summary = $this->summarize($lines, $data['document']['type']);
+        $total = BigDecimal::of($summary['total']);
+        if ($total->isLessThanOrEqualTo(0) || $total->isGreaterThan('99999999.99')) {
+            throw ValidationException::withMessages(['items' => 'El total debe ser mayor que cero y no superar 99999999.99.']);
+        }
+
+        return $summary;
+    }
+
+    /** @param list<array<string, mixed>> $lines
+     * @return array<string, mixed>
+     */
+    public function summarize(array $lines, string $documentType): array
+    {
         $exempt = $this->sum($lines, 'amount', false);
         $taxed = $this->sum($lines, 'amount', true);
         $exemptDiscount = $this->sum($lines, 'globalDiscount', false);
         $taxedDiscount = $this->sum($lines, 'globalDiscount', true);
         $subtotal = $exempt->plus($taxed)->minus($exemptDiscount)->minus($taxedDiscount);
         $taxBase = $taxed->minus($taxedDiscount);
-        $vat = $data['document']['type'] === '03' ? $taxBase->multipliedBy('0.13')->toScale(2, RoundingMode::HalfUp) : $taxBase->multipliedBy(13)->dividedBy(113, 2, RoundingMode::HalfUp);
-        $total = $subtotal->plus($data['document']['type'] === '03' ? $vat : 0)->toScale(2, RoundingMode::HalfUp);
-        if ($total->isLessThanOrEqualTo(0) || $total->isGreaterThan('99999999.99')) {
-            throw ValidationException::withMessages(['items' => 'El total debe ser mayor que cero y no superar 99999999.99.']);
-        }
+        $vat = $documentType === '03' ? $taxBase->multipliedBy('0.13')->toScale(2, RoundingMode::HalfUp) : $taxBase->multipliedBy(13)->dividedBy(113, 2, RoundingMode::HalfUp);
+        $total = $subtotal->plus($documentType === '03' ? $vat : 0)->toScale(2, RoundingMode::HalfUp);
 
         return ['lines' => $lines, 'exempt' => (string) $exempt, 'taxed' => (string) $taxed,
             'exemptDiscount' => (string) $exemptDiscount, 'taxedDiscount' => (string) $taxedDiscount,

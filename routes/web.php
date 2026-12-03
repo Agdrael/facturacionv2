@@ -8,6 +8,7 @@ use App\Http\Controllers\Contaduria\DteCounterController;
 use App\Http\Controllers\Contaduria\PackageController;
 use App\Http\Controllers\Libreria\CashReconciliationController;
 use App\Http\Controllers\Libreria\CashRegisterController;
+use App\Http\Controllers\Libreria\CfpRequestController;
 use App\Http\Controllers\Libreria\LegacyCashBridgeController;
 use App\Http\Controllers\Libreria\ReceiptController;
 use App\Http\Controllers\Libreria\RegistrationRequestController;
@@ -139,6 +140,10 @@ Route::middleware([
     });
 
     Route::livewire('administracion/roles', 'pages::administracion.roles')->middleware('can:administracion.roles.ver')->name('administracion.roles');
+    Route::livewire('cfp/solicitudes', 'pages::cfp.solicitudes')->middleware('can:cfp.solicitudes.ver')->name('cfp.solicitudes');
+    Route::get('cfp/solicitudes/{cfp}/vale', [CfpRequestController::class, 'voucher'])->whereNumber('cfp')->middleware('can:cfp.solicitudes.descargar')->name('cfp.solicitudes.vale');
+    Route::get('libreria/solicitudes-cfp', [CfpRequestController::class, 'index'])->middleware('can:libreria.solicitudes_cfp.ver')->name('libreria.cfp.index');
+    Route::get('libreria/solicitudes-cfp/{cfp}', [CfpRequestController::class, 'show'])->whereNumber('cfp')->middleware('can:libreria.solicitudes_cfp.facturar')->name('libreria.cfp.show');
     Route::livewire('registro/solicitudes', 'pages::registro.solicitudes')->middleware('can:registro.solicitudes.ver')->name('registro.solicitudes');
     Route::get('registro/solicitudes/{registration}/vale', [RegistrationRequestController::class, 'voucher'])->whereNumber('registration')->middleware('can:registro.solicitudes.descargar')->name('registro.solicitudes.vale');
     Route::get('libreria/solicitudes-registro', [RegistrationRequestController::class, 'index'])->middleware('can:libreria.solicitudes_registro.ver')->name('libreria.registro.index');

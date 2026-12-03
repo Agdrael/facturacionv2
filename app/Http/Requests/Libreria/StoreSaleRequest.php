@@ -39,6 +39,8 @@ class StoreSaleRequest extends FormRequest
 
         return [
             'requestKey' => ['required', 'uuid'],
+            'cfpRequestId' => ['nullable', 'integer', 'min:1', 'prohibits:registrationRequestId'],
+            'cfpRequestVersion' => ['required_with:cfpRequestId', 'nullable', 'integer', 'min:1'],
             'registrationRequestId' => ['nullable', 'integer', 'min:1'],
             'registrationRequestVersion' => ['required_with:registrationRequestId', 'nullable', 'integer', 'min:1'],
             'document' => ['required', 'array:type,date,discount,account,thirdPartyType,thirdPartyDocument'],
@@ -64,7 +66,8 @@ class StoreSaleRequest extends FormRequest
             'client.activity' => ['nullable', 'string', 'min:5', 'max:6'],
             'observation' => ['nullable', 'string', 'max:3000'],
             'items' => ['required', 'array', 'min:1', 'max:200'],
-            'items.*' => ['required', 'array:productId,quantity,netPrice,discount,tuition,registrationRequestLineId'],
+            'items.*' => ['required', 'array:productId,quantity,netPrice,discount,tuition,registrationRequestLineId,cfpRequestLineId'],
+            'items.*.cfpRequestLineId' => ['required_with:cfpRequestId', 'nullable', 'integer', 'min:1'],
             'items.*.registrationRequestLineId' => ['required_with:registrationRequestId', 'nullable', 'integer', 'min:1'],
             'items.*.productId' => ['required', 'integer', 'min:1'],
             'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:999999.99', 'decimal:0,2'],

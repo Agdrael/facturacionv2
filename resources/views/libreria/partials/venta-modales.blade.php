@@ -105,7 +105,7 @@
             <flux:input label="Documento de tercero" x-model="document.thirdPartyDocument" x-bind:disabled="!hasBillingClient || !document.thirdPartyType" maxlength="40" placeholder="Si aplica" />
             <flux:input label="Cuenta a abonar" x-model="document.creditAccount" maxlength="100" />
             <flux:input label="Cuenta contable" x-model="document.account" maxlength="30" />
-            <flux:input label="Descuento general (%)" type="number" min="0" max="100" step="0.01" x-model.number="document.discount" x-on:change="document.discount = Math.min(100, Math.max(0, Number(document.discount) || 0))" />
+            <flux:input label="Descuento general (%)" type="number" min="0" max="100" step="0.01" x-model.number="document.discount" x-bind:readonly="!!cfpRequest" x-on:change="document.discount = Math.min(100, Math.max(0, Number(document.discount) || 0))" />
         </div>
         <p class="text-xs leading-5 text-zinc-500 dark:text-zinc-400">El descuento general se aplica después de los descuentos por producto.</p>
         <div class="flex justify-end border-t border-zinc-200 pt-4 dark:border-brand-paper/10"><flux:modal.close><flux:button variant="primary">Volver a la venta</flux:button></flux:modal.close></div>
@@ -199,8 +199,23 @@
             </div>
             <div class="flex items-center justify-between"><p class="text-xs text-zinc-500" x-text="`Página ${registrationPage} de ${registrationPages}`"></p><div class="flex gap-2"><flux:button size="xs" x-bind:disabled="registrationLoading || registrationPage <= 1" x-on:click="searchRegistrationRequests(registrationPage - 1)">Anterior</flux:button><flux:button size="xs" x-bind:disabled="registrationLoading || registrationPage >= registrationPages" x-on:click="searchRegistrationRequests(registrationPage + 1)">Siguiente</flux:button></div></div>
         </div>
-        <div x-show="requestSource !== 'Registro'" class="rounded-xl border border-dashed border-zinc-300 px-6 py-12 text-center dark:border-brand-paper/15"><flux:icon.inbox class="mx-auto size-8 text-zinc-400" /><p class="mt-4 text-sm font-semibold">Bandeja lista para integrar</p><p class="mx-auto mt-2 max-w-sm text-xs leading-5 text-zinc-500 dark:text-zinc-400">Aquí podrás seleccionar las solicitudes de <span x-text="requestSource"></span> y traer sus conceptos al detalle de la venta.</p></div>
-        <div class="flex justify-end"><flux:modal.close><flux:button>Volver a la venta</flux:button></flux:modal.close></div>
+        <div x-show="requestSource === 'CFP'" class="space-y-4">
+            <flux:input icon="magnifying-glass" x-model="cfpSearch" x-on:input.debounce.350ms="searchCfpRequests()" placeholder="Buscar por folio, persona o documento…" maxlength="100" />
+            <p x-show="cfpLoading" class="text-sm text-zinc-500">Consultando solicitudes…</p><p x-show="cfpError" x-text="cfpError" class="rounded-xl bg-red-50 p-4 text-sm text-red-700" role="alert"></p>
+            <div class="max-h-[55vh] space-y-3 overflow-y-auto">
+                <template x-for="request in cfpRequests" :key="request.id">
+                    <article class="rounded-xl border border-zinc-200 p-4">
+                        <div class="flex items-start justify-between gap-3"><div><p class="text-sm font-semibold" x-text="`CFP-${String(request.id).padStart(6,'0')} · ${request.person_name}`"></p><p class="mt-1 text-xs text-zinc-500" x-text="`${request.person_document || 'Captura manual'} · Solicitado por ${request.requester_name}`"></p></div>@can('libreria.solicitudes_cfp.facturar')<flux:button size="sm" variant="primary" x-on:click="selectCfpRequest(request.id)" x-bind:disabled="cfpLoading">Cargar</flux:button>@endcan</div>
+                        <p class="mt-3 text-sm font-semibold" x-text="`Total: $${request.total} · Descuento general: ${request.discount}%`"></p>
+                        <div class="mt-3 space-y-2 border-t border-zinc-100 pt-3"><template x-for="(detail, index) in request.details" :key="index"><div><p class="text-xs font-medium" x-text="`${detail.quantity} × ${detail.name}`"></p><p x-show="detail.observation" class="mt-1 whitespace-pre-line text-xs text-zinc-500" x-text="detail.observation"></p></div></template></div>
+                        <div x-show="request.observation" class="mt-3 rounded-lg bg-brand-yellow/10 p-3"><p class="text-xs font-semibold">Observaciones de la solicitud</p><p class="mt-1 whitespace-pre-line break-words text-sm" x-text="request.observation"></p></div>
+                    </article>
+                </template>
+                <p x-show="!cfpLoading && !cfpError && !cfpRequests.length" class="rounded-xl border border-dashed border-zinc-300 p-10 text-center text-sm text-zinc-500">No hay solicitudes pendientes con esta búsqueda.</p>
+            </div>
+            <div class="flex items-center justify-between"><p class="text-xs text-zinc-500" x-text="`Página ${cfpPage} de ${cfpPages}`"></p><div class="flex gap-2"><flux:button size="xs" x-bind:disabled="cfpLoading || cfpPage <= 1" x-on:click="searchCfpRequests(cfpPage - 1)">Anterior</flux:button><flux:button size="xs" x-bind:disabled="cfpLoading || cfpPage >= cfpPages" x-on:click="searchCfpRequests(cfpPage + 1)">Siguiente</flux:button></div></div>
+        </div>
+
     </div>
 </flux:modal>
 
@@ -212,3 +227,8 @@
 <flux:modal name="sale-reset" data-theme="light" class="max-w-sm" aria-labelledby="sale-reset-title">
     <div class="flex flex-col gap-4"><h2 id="sale-reset-title" class="pe-6 text-lg font-semibold">¿Comenzar una nueva venta?</h2><p class="text-sm leading-6 text-zinc-500 dark:text-zinc-400">Se limpiarán los productos, los datos del cliente y los pagos de esta vista previa.</p><div class="flex justify-end gap-2"><flux:modal.close><flux:button>Cancelar</flux:button></flux:modal.close><flux:button variant="primary" x-on:click="newSale()">Nueva venta</flux:button></div></div>
 </flux:modal>
+
+<x-catalog-notice name="sale-cfp-replace" title="Comenzar una venta para CFP">
+    Se limpiarán los datos de esta vista previa para cargar la solicitud seleccionada. Los documentos emitidos conservan su historial.
+    <x-slot:actions><div class="flex flex-wrap justify-end gap-3"><flux:modal.close><flux:button type="button" x-on:click="pendingCfp = null">Volver</flux:button></flux:modal.close><flux:button type="button" variant="primary" x-on:click="confirmCfpReplacement()">Comenzar y cargar solicitud</flux:button></div></x-slot:actions>
+</x-catalog-notice>
