@@ -2,7 +2,7 @@ export function createGenerationState() {
     return {
         requestKey: null, generating: false, quoteLoading: false, generated: null,
         paymentExcess: null, paymentApproval: null,
-        quotedTotal: null, quotedSnapshot: '', historyLoading: false, historyError: '', generationNotice: '',
+        quotedTotal: null, quotedSnapshot: '', historyLoading: false, historyError: '', historyRegister: null, generationNotice: '',
         invalidationLoading: false, invalidating: false,
         invalidation: { number: '', reasonTypes: [], identityDocuments: [], event: null, storeUrl: null },
         invalidationForm: { reasonType: '2', reason: '', replacement: null, responsibleName: '', responsibleType: '13', responsibleDocument: '', requesterName: '', requesterType: '13', requesterDocument: '', confirmed: false },
@@ -154,6 +154,11 @@ export function createGenerationState() {
             await this.loadHistory();
         },
 
+        openHistoryDetail(sale) {
+            this.historySelection = sale;
+            this.$flux.modal('sale-history-detail').show();
+        },
+
         async openInvalidation(sale) {
             if (this.invalidating || this.invalidationLoading || !sale?.canInvalidate || !sale.invalidationUrl) return;
             this.invalidationLoading = true;
@@ -206,9 +211,19 @@ export function createGenerationState() {
             try {
                 const response = await fetch(this.saleCatalogs.historyUrl, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
                 if (!response.ok) throw new Error();
-                this.history = (await response.json()).data;
+                const result = await response.json();
+                this.history = result.data;
+                this.historyRegister = result.register ?? null;
                 if (this.historySelection) this.historySelection = this.history.find(row => row.id === this.historySelection.id) || null;
-            } catch { this.historyError = 'No se pudo cargar el historial. Intenta nuevamente.'; this.showGenerationNotice(this.historyError); }
+                if (!this.historySelection) this.$flux.modal('sale-history-detail').close();
+            } catch {
+                this.history = [];
+                this.historySelection = null;
+                this.historyRegister = null;
+                this.$flux.modal('sale-history-detail').close();
+                this.historyError = 'No se pudo cargar el historial. Intenta nuevamente.';
+                this.showGenerationNotice(this.historyError);
+            }
             finally { this.historyLoading = false; }
         },
     };

@@ -3,9 +3,9 @@
 namespace App\Http\Requests\Contaduria;
 
 use App\Services\Contaduria\CatalogDefinition;
+use App\Services\Contaduria\CatalogForm;
 use App\Services\Contaduria\CatalogRegistry;
 use App\Services\Contaduria\CatalogService;
-use App\Services\GeographyService;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
 
@@ -41,23 +41,8 @@ class CatalogRecordRequest extends FormRequest
     public function after(): array
     {
         return [function (Validator $validator): void {
-            $fields = [];
-            foreach ($this->definition->fields ?? [] as $column => $field) {
-                if (in_array($field['lookup'] ?? '', ['departments', 'districts', 'municipalities'], true)) {
-                    $fields[$field['lookup']] = $column;
-                }
-            }
-            if (! isset($fields['departments'], $fields['districts'], $fields['municipalities']) || $validator->errors()->hasAny(array_values($fields))) {
-                return;
-            }
-            $department = (string) $this->input($fields['departments'], '');
-            $district = (string) $this->input($fields['districts'], '');
-            $municipality = (string) $this->input($fields['municipalities'], '');
-            if ($department === '' && $district === '' && $municipality === '') {
-                return;
-            }
-            if ($department === '' || $district === '' || $municipality === '' || ! app(GeographyService::class)->isValidSelection($department, $district, $municipality)) {
-                $validator->errors()->add($fields['districts'], 'Selecciona un departamento y un distrito válidos; el municipio debe corresponder al distrito.');
+            if ($this->definition !== null) {
+                app(CatalogForm::class)->checkGeography($this->definition, $this->all(), $validator);
             }
         }];
     }
@@ -71,17 +56,6 @@ class CatalogRecordRequest extends FormRequest
     /** @return array<string, string> */
     public function messages(): array
     {
-        return [
-            'required' => 'El campo :attribute es obligatorio.',
-            'email' => 'Introduce un correo electrónico válido.',
-            'max' => 'El campo :attribute supera el máximo permitido (:max).',
-            'min' => 'El campo :attribute no puede ser menor que :min.',
-            'integer' => 'El campo :attribute debe ser un número entero.',
-            'numeric' => 'El campo :attribute debe ser numérico.',
-            'regex' => 'El campo :attribute tiene un formato o una precisión no permitidos.',
-            'in' => 'Selecciona una opción válida para :attribute.',
-            'exists' => 'La referencia seleccionada para :attribute no existe.',
-            'unique' => 'Ya existe un registro con ese valor de :attribute.',
-        ];
+        return CatalogForm::messages();
     }
 }

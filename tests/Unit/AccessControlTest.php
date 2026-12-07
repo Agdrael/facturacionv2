@@ -4,6 +4,7 @@ use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Access\AccessControlService;
+use App\Services\Empleado\EmployeeAccessService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
@@ -251,6 +252,79 @@ test('an admin assigns multiple roles and the screen shows their effective permi
         ->assertSee('libreria.ventas.crear')->assertSee('contaduria.productos.editar')
         ->assertDontSeeHtml('<script>alert(1)</script>');
     expect($target->roles()->count())->toBe(2);
+});
+
+test('user directory starts with valid employees without roles and separates rejected accounts with roles', function () {
+    prepareAccessAccount($this);
+    $older = User::factory()->create(['name' => 'Pendiente anterior', 'email' => 'anterior@example.test', 'created_at' => '2026-11-01 08:00:00']);
+    $newer = User::factory()->create(['name' => 'Pendiente reciente', 'email' => 'reciente@example.test', 'created_at' => '2026-11-02 08:00:00']);
+    $active = User::factory()->create(['name' => 'Usuario aprobado', 'email' => 'activo@example.test']);
+    $missing = User::factory()->create(['name' => 'Sin empleado', 'email' => 'ausente@example.test']);
+    $outsider = User::factory()->create(['name' => 'Otro dominio', 'email' => 'externo@outside.test']);
+    $invalid = User::factory()->create(['email' => 'correo-invalido']);
+    $role = Role::query()->where('code', 'libreria')->sole();
+    $active->roles()->attach($role);
+    $missing->roles()->attach($role);
+    $outsider->roles()->attach($role);
+    DB::connection('dtesantacecilia')->table('public.empleados')->insert(array_map(fn ($user): array => ['empleado_id' => 'E'.$user->id, 'codigo' => (string) $user->id, 'correo' => $user->email], [$older, $newer, $active, $outsider]));
+
+    Livewire::test('pages::administracion.usuarios')->assertSet('status', 'pending')
+        ->assertViewHas('users', fn ($users): bool => $users->modelKeys() === [$newer->id, $older->id])
+        ->assertViewHas('counts', ['pending' => 2, 'active' => 2, 'rejected' => 3, 'all' => 7])
+        ->set('status', 'active')->assertSee('Usuario aprobado')->assertDontSee('Sin empleado')
+        ->set('status', 'rejected')->assertSee('Sin empleado')->assertSee('Empleado no encontrado en DTE')->assertSee('Dominio no permitido')->assertSee('Correo no válido')
+        ->assertViewHas('users', fn ($users): bool => $users->total() === 3)
+        ->set('status', 'all')->assertViewHas('users', fn ($users): bool => $users->total() === 7);
+});
+
+test('directory search ignores accents and case combines roles and resets pagination', function () {
+    prepareAccessAccount($this);
+    $target = User::factory()->create(['name' => 'José Álvarez', 'email' => 'jose@example.test']);
+    $other = User::factory()->create(['name' => 'José Otro', 'email' => 'otro@example.test']);
+    $target->roles()->attach(Role::query()->whereIn('code', ['libreria', 'contador'])->pluck('id'));
+    $other->roles()->attach(Role::query()->where('code', 'cfp')->sole());
+    DB::connection('dtesantacecilia')->table('public.empleados')->insert(array_map(fn ($user): array => ['empleado_id' => 'E'.$user->id, 'codigo' => (string) $user->id, 'correo' => $user->email], [$target, $other]));
+
+    Livewire::test('pages::administracion.usuarios')->set('status', 'all')->set('search', 'JOSE ALVAREZ')
+        ->assertViewHas('users', fn ($users): bool => $users->modelKeys() === [$target->id])
+        ->set('search', 'JOSE')->set('roleFilter', 'contador')->assertViewHas('users', fn ($users): bool => $users->modelKeys() === [$target->id])
+        ->set('roleFilter', 'cfp')->assertViewHas('users', fn ($users): bool => $users->modelKeys() === [$other->id])
+        ->set('search', '%')->assertViewHas('users', fn ($users): bool => $users->isEmpty())
+        ->call('setPage', 2)->set('search', 'OTRO@EXAMPLE.TEST')->assertSet('paginators.page', 1)->assertSee('José Otro')
+        ->call('setPage', 2)->set('status', 'pending')->assertSet('paginators.page', 1)
+        ->call('setPage', 2)->set('roleFilter', '')->assertSet('paginators.page', 1);
+});
+
+test('assigned users leave pending immediately and employee corrections update their classification', function () {
+    prepareAccessAccount($this);
+    $target = User::factory()->create(['email' => 'pendiente@example.test']);
+    DB::connection('dtesantacecilia')->table('public.empleados')->insert(['empleado_id' => 'E'.$target->id, 'codigo' => 'P1', 'correo' => $target->email]);
+    $role = Role::query()->where('code', 'libreria')->sole();
+    $component = Livewire::test('pages::administracion.usuarios')->call('selectUser', $target->id)
+        ->call('setPage', 2)->set('selectedRoles', [(string) $role->id])->call('saveRoles')->assertHasNoErrors()->assertSet('paginators.page', 1)
+        ->assertViewHas('counts', fn ($counts): bool => $counts['pending'] === 0 && $counts['active'] === 2)
+        ->assertViewHas('users', fn ($users): bool => $users->isEmpty());
+    expect($target->roles()->pluck('code')->all())->toBe(['libreria']);
+
+    DB::connection('dtesantacecilia')->table('public.empleados')->where('correo', $target->email)->delete();
+    $component->set('status', 'rejected')->assertSee('Empleado no encontrado en DTE')->assertViewHas('users', fn ($users): bool => $users->modelKeys() === [$target->id]);
+    DB::connection('dtesantacecilia')->table('public.empleados')->insert(['empleado_id' => 'E'.$target->id, 'codigo' => 'P1', 'correo' => $target->email]);
+    $component->set('status', 'active')->assertViewHas('counts', fn ($counts): bool => $counts['rejected'] === 0 && $counts['active'] === 2);
+});
+
+test('bulk employee classification agrees with login validation using one employee lookup', function () {
+    prepareAccessAccount($this);
+    $accounts = [User::factory()->make(['email' => ' EMPLEADO@EXAMPLE.TEST ']), User::factory()->make(['email' => 'ausente@example.test']), User::factory()->make(['email' => 'externo@outside.test']), User::factory()->make(['email' => 'invalido'])];
+    $employees = app(EmployeeAccessService::class);
+    $db = DB::connection('dtesantacecilia');
+    $db->enableQueryLog();
+    $reasons = $employees->rejectionReasonsForEmails(array_map(fn (User $user): string => $user->email, $accounts));
+    expect($db->getQueryLog())->toHaveCount(1);
+    $db->disableQueryLog();
+
+    foreach ($accounts as $user) {
+        expect($reasons[$user->email] === null)->toBe($employees->employeeFor($user) !== null);
+    }
 });
 
 test('the last admin cannot lose the role or delete their account', function () {

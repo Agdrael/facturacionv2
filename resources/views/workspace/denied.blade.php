@@ -1,0 +1,1 @@
+<div class="workspace-module" data-theme="light"><div class="rounded-xl border border-amber-300 bg-amber-50 p-5"><h2 class="text-sm font-semibold">Acceso no disponible</h2><p class="mt-2 text-sm">Ya no tienes permiso para consultar este módulo. Puedes seleccionar otro catálogo autorizado.</p></div></div>

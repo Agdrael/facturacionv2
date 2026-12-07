@@ -323,6 +323,38 @@ test('cash change and exact payments use CAT-017 code 01', () => {
     assert.equal(workspace.payments[1].method, '02');
 });
 
+test('exact amount preserves any selected payment method and its reference without requiring cash in the catalog', () => {
+    for (const method of ['02', '03', '05']) {
+        const workspace = sale({ paymentMethods: [{ codigo: method, valor: 'Medio de pago' }] });
+        workspace.items = [{ quantity: 1, price: 1234, discount: 0 }];
+        const payment = { id: 7, method, amount: '3.00', reference: 'AUT-123' };
+        workspace.payments = [payment];
+
+        workspace.exactPayment(payment.id);
+
+        assert.equal(workspace.payments[0], payment);
+        assert.deepEqual(workspace.payments, [{ id: 7, method, amount: '12.34', reference: 'AUT-123' }]);
+        assert.equal(workspace.remaining, 0);
+        assert.equal(workspace.change, 0);
+    }
+});
+
+test('exact amount completes only the chosen payment after subtracting the other methods in cents', () => {
+    const workspace = sale();
+    workspace.items = [{ quantity: 1, price: 1001, discount: 0 }];
+    workspace.payments = [{ id: 1, method: '01', amount: '3.34', reference: '' }, { id: 2, method: '02', amount: '1.00', reference: 'AUT-456' }];
+
+    workspace.exactPayment(2);
+
+    assert.deepEqual(workspace.payments, [{ id: 1, method: '01', amount: '3.34', reference: '' }, { id: 2, method: '02', amount: '6.67', reference: 'AUT-456' }]);
+    assert.equal(workspace.remaining, 0);
+    assert.equal(workspace.change, 0);
+    workspace.payments[1].amount = '12.00';
+    workspace.exactPayment(1);
+    assert.equal(workspace.payments[0].amount, '0.00');
+    assert.equal(workspace.payments[1].amount, '12.00');
+});
+
 test('resetting a sale clears the selected client and restores catalog defaults', () => {
     const workspace = sale();
     workspace.selectClient(client());

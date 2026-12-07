@@ -3,6 +3,7 @@
 @import './sales.css';
 @import './catalogs.css';
 @import './access.css';
+@import './workspace.css';
 
 @source '../views';
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';

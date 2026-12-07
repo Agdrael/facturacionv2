@@ -15,6 +15,53 @@ function sale() {
     return state;
 }
 
+test('viewing a history row opens its detail popup and preserves the current sale', () => {
+    const state = sale();
+    const shown = [];
+    state.$flux = { modal: name => ({ show() { shown.push(name); }, close() {} }) };
+    const row = { id: 'DTE-1', register: 'P001', canPrint: true, canInvalidate: false, ticketUrl: '/ticket/1' };
+    const payments = state.payments;
+    const items = state.items;
+
+    state.openHistoryDetail(row);
+
+    assert.equal(state.historySelection, row);
+    assert.deepEqual(shown, ['sale-history-detail']);
+    assert.equal(state.payments, payments);
+    assert.equal(state.items, items);
+});
+
+test('history refresh replaces the selected detail with server data and closes it when no longer visible', async t => {
+    const state = sale();
+    const previous = globalThis.fetch;
+    t.after(() => { globalThis.fetch = previous; });
+    const closed = [];
+    state.$flux = { modal: name => ({ show() {}, close() { closed.push(name); } }) };
+    state.saleCatalogs.historyUrl = '/history';
+    state.historySelection = { id: 'DTE-1', status: 'Aceptado', register: 'P001' };
+    const changed = { id: 'DTE-1', status: 'Anulada', register: 'P001', canInvalidate: false };
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ register: 'P001', data: [changed] }) });
+
+    await state.loadHistory();
+
+    assert.equal(state.historySelection, changed);
+    assert.equal(state.historyRegister, 'P001');
+    assert.deepEqual(closed, []);
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ register: 'P002', data: [] }) });
+    await state.loadHistory();
+    assert.equal(state.historySelection, null);
+    assert.equal(state.historyRegister, 'P002');
+    assert.deepEqual(closed, ['sale-history-detail']);
+    state.history = [changed];
+    state.historySelection = changed;
+    globalThis.fetch = async () => ({ ok: false });
+    await state.loadHistory();
+    assert.deepEqual(state.history, []);
+    assert.equal(state.historySelection, null);
+    assert.equal(state.historyRegister, null);
+    assert.match(state.historyError, /No se pudo cargar/);
+});
+
 test('excess sale payments require explicit confirmation of the current amounts and cancellation keeps the draft', async () => {
     const state = sale(); const shown = []; let calls = 0;
     state.$flux = { modal: name => ({ show() { shown.push(name); }, close() {} }) };

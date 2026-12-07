@@ -574,9 +574,11 @@ export function createSaleWorkspace(options = {}) {
             this.payments.push({ id: ++this.paymentSequence, method: initialCode('paymentMethods', '02'), amount: this.remaining ? (this.remaining / 100).toFixed(2) : '', reference: '' });
         },
 
-        exactPayment() {
-            if (!this.saleCatalogs.paymentMethods?.some(method => method.codigo === '01')) return;
-            this.payments = [{ id: ++this.paymentSequence, method: '01', amount: (this.total / 100).toFixed(2), reference: '' }];
+        exactPayment(paymentId = this.payments[0]?.id) {
+            const payment = this.payments.find(row => row.id === paymentId);
+            if (!payment || !this.saleCatalogs.paymentMethods?.some(method => method.codigo === payment.method)) return;
+            const otherPayments = this.payments.reduce((total, row) => row === payment ? total : total + Math.round(Math.max(0, Number(row.amount) || 0) * 100), 0);
+            payment.amount = (Math.max(0, this.total - otherPayments) / 100).toFixed(2);
         },
 
         newSale() {

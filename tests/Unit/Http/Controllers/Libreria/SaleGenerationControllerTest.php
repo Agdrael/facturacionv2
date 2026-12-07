@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\ResolvePuntoVentaById;
 use App\Models\User;
 use App\Services\Libreria\AcademicPaymentService;
 use App\Services\Libreria\SaleTicketService;
@@ -29,6 +30,53 @@ test('guests cannot generate download or retry a DTE', function () {
     $this->postJson(route('libreria.ventas.retry', 1))->assertUnauthorized();
     $this->getJson(route('libreria.ventas.download', 1))->assertUnauthorized();
 });
+
+function historyInvoice(string $register, string $number, int $operator = 7): void
+{
+    $sale = DB::table('libreria.ventas')->insertGetId(['cliente_id' => 1, 'caja' => $register, 'total' => '10.25', 'estado' => 'ACTIVO']);
+    DB::table('libreria.venta_dtes')->insert(['venta_id' => $sale, 'user_id' => $operator, 'numero_control' => $number,
+        'cliente' => json_encode(['name' => 'Cliente '.$number]), 'created_at' => now(), 'guardado_externo_at' => now(), 'transmision_estado' => 'ACEPTADO_PRUEBA']);
+}
+
+test('P001 and P002 sales history uses the server IP before limiting rows and ignores a forged register', function (string $register) {
+    prepareDteGeneration($this);
+    $operator = User::factory()->make(['id' => 8, 'name' => 'Operador de caja']);
+    grantTestRoles($operator, ['libreria']);
+    $this->actingAs($operator)->withMiddleware(ResolvePuntoVentaById::class);
+    config(['puntoventa' => ['198.51.100.20' => $register]]);
+    DB::table('public.users')->insert(['id' => 8, 'name' => $operator->name]);
+    historyInvoice($register, 'PROPIA', 8);
+    historyInvoice($register, 'OTRO-OPERADOR');
+    $other = $register === 'P001' ? 'P002' : 'P001';
+    for ($i = 0; $i < 51; $i++) {
+        historyInvoice($other, 'OTRA-CAJA-'.$i);
+    }
+    historyInvoice('P004', 'SIN-CONTROL');
+
+    $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.20'])->getJson(route('libreria.ventas.history').'?register='.$other.'&caja='.$other)
+        ->assertOk()->assertJsonPath('register', $register)->assertJsonCount(2, 'data')
+        ->assertJsonPath('data.0.id', 'OTRO-OPERADOR')->assertJsonPath('data.0.register', $register)->assertJsonPath('data.0.canPrint', false)
+        ->assertJsonPath('data.1.id', 'PROPIA')->assertJsonPath('data.1.canPrint', true)->assertJsonPath('data.1.canInvalidate', false);
+    Http::assertNothingSent();
+})->with(['P001', 'P002']);
+
+test('admin and accounting retain global sales history and foreign invoice invalidation', function (array $roles) {
+    prepareDteGeneration($this);
+    $operator = User::factory()->make(['id' => 8, 'name' => 'Consulta global']);
+    grantTestRoles($operator, $roles);
+    $this->actingAs($operator)->withMiddleware(ResolvePuntoVentaById::class);
+    config(['puntoventa' => ['198.51.100.20' => 'P001']]);
+    DB::table('public.users')->insert(['id' => 8, 'name' => $operator->name]);
+    historyInvoice('P001', 'CAJA-1', 8);
+    historyInvoice('P002', 'CAJA-2');
+    historyInvoice('P004', 'CAJA-4', 8);
+
+    $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.20'])->getJson(route('libreria.ventas.history'))
+        ->assertOk()->assertJsonPath('register', null)->assertJsonCount(3, 'data')
+        ->assertJsonPath('data.1.register', 'P002')->assertJsonPath('data.1.canPrint', true)
+        ->assertJsonPath('data.1.canInvalidate', true)->assertJsonPath('data.1.canManage', false);
+    Http::assertNothingSent();
+})->with(['admin' => [['admin']], 'contador' => [['contador']], 'multiple roles' => [['libreria', 'contador']]]);
 
 test('issuing a sale automatically transmits once and returns its seal without another operator action', function () {
     prepareDteGeneration($this);

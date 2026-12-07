@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\Contaduria;
 
-use App\Enum\OrigenVenta;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Contaduria\StorePackageRequest;
 use App\Http\Resources\Contaduria\PackageProductResource;
@@ -10,23 +9,18 @@ use App\Models\User;
 use App\Services\Contaduria\PackageService;
 use App\Services\Libreria\SaleProductCatalogService;
 use Illuminate\Contracts\View\View;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
-use Illuminate\Support\Facades\DB;
 
 class PackageController extends Controller
 {
-    public function index(Request $request, SaleProductCatalogService $catalog): View
+    public function index(Request $request, PackageService $packages): View
     {
         $input = $request->validate(['q' => ['nullable', 'string', 'max:100'], 'page' => ['nullable', 'integer', 'min:1']]);
         $search = trim($input['q'] ?? '');
-        $query = DB::table('public.paquetes_productos')->select(['id_paquete', 'codigo_paquete', 'nombre_paquete', 'p_venta', 'fecha_creacion'])
-            ->addSelect(['components_count' => DB::table('public.paquetes_desgloce')->selectRaw('COUNT(DISTINCT producto_id)')->whereColumn('id_paquete', 'paquetes_productos.id_paquete')]);
-        $catalog->search($query, $search, ['codigo_paquete', 'nombre_paquete']);
 
-        return view('contaduria.paquetes', ['records' => $query->orderByDesc('id_paquete')->paginate(20)->withQueryString(), 'search' => $search]);
+        return view('contaduria.paquetes', ['records' => $packages->records($search, (int) ($input['page'] ?? 1))->withQueryString(), 'search' => $search]);
     }
 
     public function create(Request $request, SaleProductCatalogService $catalog): View
@@ -45,13 +39,11 @@ class PackageController extends Controller
         return view('contaduria.paquete-formulario', ['options' => ['productSearchUrl' => route('contaduria.paquetes.productos'), 'items' => $items]]);
     }
 
-    public function products(Request $request, SaleProductCatalogService $catalog): AnonymousResourceCollection
+    public function products(Request $request, PackageService $packages): AnonymousResourceCollection
     {
         $input = $request->validate(['q' => ['nullable', 'string', 'max:100'], 'page' => ['nullable', 'integer', 'min:1']]);
-        $query = $catalog->query()->where(fn (Builder $query) => $query->whereNull('grupo')->orWhere('grupo', '!=', OrigenVenta::COLEGIATURA->value));
-        $catalog->search($query->getQuery(), trim($input['q'] ?? ''), ['codigo', 'descrip']);
 
-        return PackageProductResource::collection($query->orderBy('descrip')->orderBy('id_producto')->paginate(20));
+        return PackageProductResource::collection($packages->products(trim($input['q'] ?? ''), (int) ($input['page'] ?? 1))->setPageName('page'));
     }
 
     public function store(StorePackageRequest $request, PackageService $packages): RedirectResponse

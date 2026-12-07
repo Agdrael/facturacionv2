@@ -63,11 +63,17 @@ class CatalogService
         return $catalog->newModel()->newQuery()->findOrFail($id);
     }
 
-    /** @return array<string, list<array{value: string, label: string, department?: string, municipalityCode?: string, municipalityName?: string}>> */
-    public function options(CatalogDefinition $catalog): array
+    /**
+     * @param  list<string>|null  $only
+     * @return array<string, list<array{value: string, label: string, department?: string, municipalityCode?: string, municipalityName?: string}>>
+     */
+    public function options(CatalogDefinition $catalog, ?array $only = null): array
     {
         $options = [];
         foreach ($catalog->fields as $field) {
+            if ($only !== null && ! in_array($field['lookup'] ?? '', $only, true)) {
+                continue;
+            }
             if (isset($field['lookup']) && ! isset($options[$field['lookup']])) {
                 if ($field['lookup'] === 'districts') {
                     $options['districts'] = array_map(fn (array $district): array => [

@@ -34,7 +34,8 @@ class CatalogRegistry
             'productos' => new CatalogDefinition(
                 'productos', 'Catálogo de productos', 'Productos, servicios, precios y cuentas asociadas.', 'cube', Producto::class,
                 'descrip', ['codigo', 'descrip', 'abreviado', 'grupo'],
-                ['codigo' => 'Código', 'descrip' => 'Descripción', 'p_venta' => 'Precio de venta', 'tipo_prod' => 'Tipo'],
+                ['codigo' => 'Código', 'descrip' => 'Descripción', 'p_venta' => 'Precio de venta',
+                    'c_ing' => 'Ingreso', 'c_inv' => 'Inventario', 'c_gas' => 'Gasto/costo'],
                 [
                     'codigo' => $this->text('Código', 64, true) + ['unique' => true],
                     'descrip' => $this->text('Descripción', 1000, true),

@@ -133,6 +133,23 @@
     white-space: nowrap;
 }
 
+.sale-history-table {
+    min-width: 47rem;
+}
+
+.sale-history-actions-cell {
+    width: 13rem;
+}
+
+.sale-history-actions {
+    display: grid;
+    grid-template-columns: 3.5rem 5rem 2rem;
+    align-items: center;
+    justify-content: end;
+    gap: .5rem;
+    white-space: nowrap;
+}
+
 .sale-workspace-table thead {
     background: #eeece5;
     color: #524f47;

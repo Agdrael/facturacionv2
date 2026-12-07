@@ -4,14 +4,13 @@ namespace App\Http\Controllers\Contaduria;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Contaduria\CatalogRecordRequest;
+use App\Services\Contaduria\CatalogForm;
 use App\Services\Contaduria\CatalogRegistry;
 use App\Services\Contaduria\CatalogService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\QueryException;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\ValidationException;
 
 class CatalogRecordController extends Controller
 {
@@ -80,13 +79,6 @@ class CatalogRecordController extends Controller
 
     private function databaseError(QueryException $exception): never
     {
-        if ($exception instanceof UniqueConstraintViolationException) {
-            throw ValidationException::withMessages(['catalog' => 'Ya existe un registro con uno de los valores introducidos.']);
-        }
-        if ($exception->getCode() === '23503' || str_contains($exception->getMessage(), 'FOREIGN KEY constraint failed')) {
-            throw ValidationException::withMessages(['catalog' => 'El registro tiene movimientos o referencias relacionadas y no se puede eliminar o modificar.']);
-        }
-
-        throw $exception;
+        CatalogForm::databaseError($exception);
     }
 }

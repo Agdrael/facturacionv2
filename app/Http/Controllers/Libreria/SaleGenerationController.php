@@ -66,18 +66,21 @@ class SaleGenerationController extends Controller
         $user = $request->user();
         abort_unless($user instanceof User, 403);
         $canPrintOthers = $user->hasRole(['admin', 'contador']);
+        $point = (string) $user->getAttribute('puntoventa');
+        $register = ! $canPrintOthers && in_array($point, ['P001', 'P002'], true) ? $point : null;
         $canTransmit = $request->user()->can('libreria.ventas.transmitir');
         $canRetry = $canTransmit && $request->user()->can('libreria.ventas.reintentar');
         $canDownload = $request->user()->can('libreria.ventas.descargar');
         $rows = DB::table('libreria.venta_dtes as dte')->join('libreria.ventas as venta', 'venta.id', '=', 'dte.venta_id')
             ->leftJoin('libreria.venta_invalidaciones as invalidacion', 'invalidacion.venta_dte_id', '=', 'dte.id')
-            ->join('public.users as usuario', 'usuario.id', '=', 'dte.user_id')->orderByDesc('dte.id')->limit(50)
-            ->get(['dte.id', 'dte.user_id', 'dte.numero_control', 'dte.cliente', 'dte.guardado_externo_at', 'dte.created_at', 'dte.transmision_estado', 'dte.sello_recepcion', 'venta.total', 'venta.estado', 'usuario.name', 'invalidacion.estado as invalidacion_estado', 'invalidacion.aplicada_at']);
+            ->join('public.users as usuario', 'usuario.id', '=', 'dte.user_id')
+            ->when($register !== null, fn ($query) => $query->where('venta.caja', $register))->orderByDesc('dte.id')->limit(50)
+            ->get(['dte.id', 'dte.user_id', 'dte.numero_control', 'dte.cliente', 'dte.guardado_externo_at', 'dte.created_at', 'dte.transmision_estado', 'dte.sello_recepcion', 'venta.total', 'venta.estado', 'venta.caja', 'usuario.name', 'invalidacion.estado as invalidacion_estado', 'invalidacion.aplicada_at']);
 
-        return response()->json(['data' => $rows->map(fn (object $row): array => ['id' => $row->numero_control,
+        return response()->json(['register' => $register, 'data' => $rows->map(fn (object $row): array => ['id' => $row->numero_control,
             'time' => CarbonImmutable::parse($row->created_at)->setTimezone('America/El_Salvador')->format('H:i'), 'client' => json_decode($row->cliente, true, 512, JSON_THROW_ON_ERROR)['name'],
             'total' => (int) round((float) $row->total * 100), 'status' => $row->aplicada_at !== null ? 'Anulada' : ($row->invalidacion_estado !== null ? 'Invalidación: '.$row->invalidacion_estado : ($row->guardado_externo_at === null ? 'Guardado pendiente' : $this->transmissionLabel($row->transmision_estado))),
-            'operator' => $row->name, 'date' => CarbonImmutable::parse($row->created_at)->setTimezone('America/El_Salvador')->toDateString(),
+            'operator' => $row->name, 'register' => $row->caja, 'date' => CarbonImmutable::parse($row->created_at)->setTimezone('America/El_Salvador')->toDateString(),
             'ticketUrl' => route('libreria.ventas.ticket', $row->id),
             'canPrint' => $canPrintOthers || (int) $row->user_id === (int) $user->getAuthIdentifier(),
             'canManage' => (int) $row->user_id === (int) $request->user()?->getAuthIdentifier() && ($canRetry || $canTransmit || $canDownload),

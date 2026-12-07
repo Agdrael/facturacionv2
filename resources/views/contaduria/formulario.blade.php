@@ -81,49 +81,7 @@
                     <div class="catalog-section__heading"><span class="catalog-icon"><flux:icon :name="$groupIcons[$group] ?? 'document-text'" class="size-5" /></span><div class="flex-1"><h2 class="text-sm font-semibold">{{ $group }}</h2><p class="mt-1 text-[11px] text-zinc-500">{{ count($fields) }} campos</p></div><span class="font-mono text-xs text-zinc-400">{{ str_pad((string) $loop->iteration, 2, '0', STR_PAD_LEFT) }}</span></div>
                     <div class="catalog-section__fields">
                         @foreach ($fields as $column => $field)
-                            @php
-                                $value = old($column, $record?->getAttribute($column));
-                                if ($value instanceof \BackedEnum) { $value = $value->value; }
-                                if (is_bool($value)) { $value = $value ? '1' : '0'; }
-                                $value = $value === null ? '' : trim((string) $value);
-                                $choices = $field['choices'] ?? [];
-                                if ($field['type'] === 'boolean') { $choices = ['1' => 'Sí', '0' => 'No']; }
-                                $lookup = isset($field['lookup']) ? ($options[$field['lookup']] ?? []) : null;
-                                $required = $field['required'] ?? false;
-                                $label = $field['label'].($required ? ' *' : '');
-                                $choiceOptions = collect($choices)->map(fn ($name, $key) => ['value' => (string) $key, 'label' => $name])->values()->all();
-                            @endphp
-                            <div @class(['catalog-field--wide' => in_array($column, ['nombre', 'nombre_proveedor', 'nombre_recibo', 'descrip', 'descripcion', 'direccion'], true) || ($catalog->slug === 'productos' && $column === 'p_venta')])>
-                                @if ($catalog->slug === 'productos' && $column === 'p_venta')
-                                    <div class="grid gap-4 md:grid-cols-2">
-                                        <flux:input :name="$column" :label="$label" :value="$value" x-model="netPrice" x-on:input="fromNet($event.target.value)" type="number" min="0" max="99999.999999" step="0.000001" />
-                                        <flux:input id="product-price-with-tax" label="Precio de venta con IVA" x-model="grossPrice" x-on:input="fromGross($event.target.value)" x-effect="$el.setCustomValidity(grossError)" x-bind:disabled="!hasTaxType" type="number" min="0" x-bind:max="taxType === 'A' ? '112999.999999' : '99999.999999'" step="0.000001" />
-                                    </div>
-                                    <div class="mt-3"><flux:modal.trigger name="product-price-help"><flux:button type="button" size="sm" icon="information-circle">Información de precios e IVA</flux:button></flux:modal.trigger></div>
-                                @elseif ($catalog->slug === 'productos' && $column === 'iva2')
-                                    <x-catalog-select :name="$column" :label="$label" :value="in_array($productTaxType, ['A', 'E'], true) ? $productTaxType : ''" :options="$choiceOptions" x-model="taxType" x-on:change="changeTaxType()" />
-                                @elseif (isset($field['suggestions']))
-                                    <x-catalog-select :name="$column" :label="$label" :value="$value" :options="$lookup" :required="$required" :show-code="true" placeholder="Seleccionar cuenta contable…" />
-                                @elseif (($field['lookup'] ?? '') === 'departments')
-                                    <x-catalog-select :name="$column" :label="$label" :value="$value" :options="$lookup" :required="$required" :show-code="true" x-model="department" x-on:change="changeDepartment()" placeholder="Seleccionar departamento…" />
-                                @elseif (($field['lookup'] ?? '') === 'districts')
-                                    <x-catalog-select :name="$column" :label="$label" :value="$value" :options="$lookup" :required="$required" x-model="district" x-on:change="changeDistrict()" x-effect="setOptions(availableDistricts, !department)" placeholder="Seleccionar distrito…" />
-                                @elseif (($field['lookup'] ?? '') === 'municipalities')
-                                    <flux:input :label="$label" x-bind:value="municipalityLabel" readonly placeholder="Se asigna al seleccionar el distrito" />
-                                    <input type="hidden" name="{{ $column }}" x-model="municipality" value="{{ $value }}">
-                                @elseif ($lookup !== null)
-                                    <x-catalog-select :name="$column" :label="$label" :value="$value" :options="$lookup" :required="$required" :show-code="in_array($field['lookup'] ?? '', ['economicActivities', 'supplierAccounts'], true)" />
-                                @elseif ($field['type'] === 'select' || $field['type'] === 'boolean')
-                                    <x-catalog-select :name="$column" :label="$label" :value="$value" :options="$choiceOptions" :required="$required" />
-                                @elseif ($field['type'] === 'integer' || $field['type'] === 'decimal')
-                                    <flux:input :name="$column" :label="$label" :value="$value" type="number" min="0" :step="$field['type'] === 'integer' ? '1' : '0.000001'" :required="$required" />
-                                @elseif (in_array($column, ['descrip', 'descripcion', 'direccion'], true))
-                                    <flux:textarea :name="$column" :label="$label" rows="2" resize="vertical" :maxlength="$field['max'] ?? 255" :required="$required">{{ $value }}</flux:textarea>
-                                @else
-                                    <flux:input :name="$column" :label="$label" :value="$value" :type="$field['type'] === 'email' ? 'email' : 'text'" :maxlength="$field['max'] ?? 255" :required="$required" :list="isset($field['suggestions']) ? 'catalog-accounts' : null" />
-                                @endif
-                                @error($column)<p class="mt-1 text-xs text-red-700" role="alert">{{ $message }}</p>@enderror
-                            </div>
+                            <x-catalog-field :catalog="$catalog" :column="$column" :field="$field" :value="old($column, $record?->getAttribute($column))" :options="$options" :product-tax-type="$productTaxType" />
                         @endforeach
                     </div>
                 </fieldset>

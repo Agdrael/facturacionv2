@@ -1,0 +1,11 @@
+{
+    "The given data was invalid.": "Revisa los datos ingresados.",
+    "(and :count more error)": "(y :count error más)",
+    "(and :count more errors)": "(y :count errores más)",
+    "Profile updated.": "Perfil actualizado.",
+    "Are you sure you want to delete your account?": "¿Seguro que deseas eliminar tu cuenta?",
+    "Once your account is deleted, all of its resources and data will also be permanently deleted. Please confirm you would like to permanently delete your account.": "Al eliminar tu cuenta, sus datos y recursos también se eliminarán de forma permanente. Confirma que deseas eliminarla.",
+    "Delete account": "Eliminar cuenta",
+    "Delete your account and all of its resources": "Elimina tu cuenta y todos sus recursos",
+    "Cancel": "Cancelar"
+}

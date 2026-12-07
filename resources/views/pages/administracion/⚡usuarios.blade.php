@@ -3,6 +3,7 @@
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Access\AccessControlService;
+use App\Services\Access\UserAccessDirectory;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
@@ -12,6 +13,8 @@ new class extends Component {
     use WithPagination;
 
     public string $search = '';
+    public string $status = 'pending';
+    public string $roleFilter = '';
     public array $selectedRoles = [];
     public string $notice = '';
 
@@ -24,6 +27,16 @@ new class extends Component {
     }
 
     public function updatedSearch(): void
+    {
+        $this->resetPage();
+    }
+
+    public function updatedStatus(): void
+    {
+        $this->resetPage();
+    }
+
+    public function updatedRoleFilter(): void
     {
         $this->resetPage();
     }
@@ -43,16 +56,17 @@ new class extends Component {
         Gate::authorize('administracion.usuarios.asignar_roles');
         abort_if($this->selectedUserId === null, 422);
         $access->assignRoles(User::query()->findOrFail($this->selectedUserId), $this->selectedRoles);
+        $this->resetPage();
         $this->notice = 'Roles guardados. Los permisos se aplican en la siguiente petición.';
     }
 
-    public function render(): \Illuminate\Contracts\View\View
+    public function render(UserAccessDirectory $directory): \Illuminate\Contracts\View\View
     {
         $search = mb_substr(trim($this->search), 0, 100);
-        $users = User::query()->with('roles')->when($search !== '', fn ($query) => $query->where(fn ($query) => $query->where('name', 'like', '%'.$search.'%')->orWhere('email', 'like', '%'.$search.'%')))->orderBy('name')->paginate(20);
+        $listing = $directory->listing($this->status, $search, $this->roleFilter, $this->getPage());
         $selectedUser = $this->selectedUserId === null ? null : User::query()->with('roles')->find($this->selectedUserId);
 
-        return $this->view(['users' => $users, 'roles' => Role::query()->orderBy('id')->get(), 'selectedUser' => $selectedUser, 'effectivePermissions' => $selectedUser?->permissionCodes() ?? []])
+        return $this->view([...$listing, 'filters' => UserAccessDirectory::FILTERS, 'roles' => Role::query()->orderBy('id')->get(), 'selectedUser' => $selectedUser, 'effectivePermissions' => $selectedUser?->permissionCodes() ?? []])
             ->title('Usuarios y accesos');
     }
 }; ?>
@@ -61,9 +75,9 @@ new class extends Component {
     <x-admin-heading title="Usuarios y accesos" description="Asigna roles a tu equipo y consulta los permisos de cada persona." active="usuarios" />
 
     <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        <div class="access-stat"><span class="access-stat-icon"><flux:icon.users class="size-5" /></span><div><p class="access-stat-value">{{ $users->total() }}</p><p class="access-label mt-1">{{ trim($search) === '' ? 'Usuarios registrados' : 'Usuarios encontrados' }}</p></div></div>
-        <div class="access-stat"><span class="access-stat-icon"><flux:icon.user-group class="size-5" /></span><div><p class="access-stat-value">{{ $roles->count() }}</p><p class="access-label mt-1">Roles disponibles</p></div></div>
-        <div class="access-stat sm:col-span-2 xl:col-span-1"><span class="access-stat-icon"><flux:icon.shield-check class="size-5" /></span><div><p class="text-sm font-semibold">Accesos que se suman</p><p class="access-label mt-1 leading-5">Cada usuario puede tener varios roles.</p></div></div>
+        <div class="access-stat"><span class="access-stat-icon"><flux:icon.users class="size-5" /></span><div><p class="access-stat-value">{{ $counts['all'] }}</p><p class="access-label mt-1">Usuarios registrados</p></div></div>
+        <div class="access-stat"><span class="access-stat-icon"><flux:icon.user-group class="size-5" /></span><div><p class="access-stat-value">{{ $counts['pending'] }}</p><p class="access-label mt-1">Pendientes de asignación</p></div></div>
+        <div class="access-stat sm:col-span-2 xl:col-span-1"><span class="access-stat-icon"><flux:icon.shield-check class="size-5" /></span><div><p class="access-stat-value">{{ $counts['active'] }}</p><p class="access-label mt-1">Con acceso</p></div></div>
     </div>
 
     @if ($notice)
@@ -73,22 +87,29 @@ new class extends Component {
     <div class="grid items-start gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(20rem,1fr)]">
         <section class="access-panel overflow-hidden">
             <div class="access-panel-heading">
-                <div><h2 class="text-sm font-semibold">Directorio de usuarios</h2><p class="access-muted mt-1 text-xs">Selecciona una persona para revisar sus accesos.</p></div>
-                <span class="access-badge">{{ $users->total() }} {{ $users->total() === 1 ? 'usuario' : 'usuarios' }}</span>
+                <div><h2 class="text-sm font-semibold">Directorio de usuarios</h2><p class="access-muted mt-1 text-xs">Cuentas registradas, clasificadas por su vínculo con DTE y sus roles.</p></div>
+                <flux:button size="sm" variant="ghost" icon="arrow-path" wire:click="$refresh" wire:loading.attr="disabled" aria-label="Actualizar directorio" />
             </div>
-            <div class="p-4">
-                <flux:input wire:model.live.debounce.300ms="search" icon="magnifying-glass" aria-label="Buscar usuario" placeholder="Buscar por nombre o correo…" maxlength="100" />
+            <div class="access-tabs access-directory-tabs" role="group" aria-label="Filtrar usuarios por estado">
+                @foreach ($filters as $key => $label)
+                    <button type="button" wire:key="user-filter-{{ $key }}" wire:click="$set('status', '{{ $key }}')" @class(['access-tab', 'is-active' => $status === $key]) aria-pressed="{{ $status === $key ? 'true' : 'false' }}"><span>{{ $label }}</span><span class="access-tab-count">{{ $counts[$key] }}</span></button>
+                @endforeach
+            </div>
+            <div class="flex flex-wrap items-end gap-3 p-4">
+                <div class="min-w-48 flex-1"><flux:input wire:model.live.debounce.300ms="search" icon="magnifying-glass" label="Buscar usuario" placeholder="Nombre o correo…" maxlength="100" /></div>
+                <div class="w-full sm:w-48"><flux:select wire:model.live="roleFilter" label="Rol asignado"><flux:select.option value="">Todos los roles</flux:select.option>@foreach ($roles as $role)<flux:select.option :value="$role->code">{{ $role->name }}</flux:select.option>@endforeach</flux:select></div>
+                <span class="access-badge mb-1">{{ $users->total() }} {{ $users->total() === 1 ? 'resultado' : 'resultados' }}</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="access-user-table">
                     <thead><tr><th>Usuario</th><th>Roles</th><th class="text-right"><span class="sr-only">Accesos</span></th></tr></thead>
-                    <tbody wire:loading.class="opacity-50" wire:target="search">
+                    <tbody wire:loading.class="opacity-50" wire:target="search,status,roleFilter">
                         @forelse ($users as $user)
                             <tr wire:key="user-{{ $user->id }}" @class(['is-selected' => $selectedUserId === $user->id])>
                                 <td>
                                     <div class="flex items-center gap-3">
                                         <span class="access-avatar" aria-hidden="true">{{ $user->initials() }}</span>
-                                        <div class="min-w-0"><p class="max-w-56 break-words font-semibold">{{ $user->name }}</p><p class="access-muted mt-1 max-w-56 break-all text-[11px]">{{ $user->email }}</p></div>
+                                        <div class="min-w-0"><p class="max-w-56 break-words font-semibold">{{ $user->name }}</p><p class="access-muted mt-1 max-w-56 break-all text-[11px]">{{ $user->email }}</p><span @class(['access-badge mt-2', 'access-badge--pending' => $states[$user->id]['key'] === 'pending', 'access-badge--rejected' => $states[$user->id]['key'] === 'rejected', 'access-badge--active' => $states[$user->id]['key'] === 'active'])>{{ $states[$user->id]['label'] }}</span><p class="access-muted mt-1 text-[11px]">{{ $states[$user->id]['reason'] }}</p></div>
                                     </div>
                                 </td>
                                 <td><div class="flex min-w-24 flex-wrap gap-1.5">
@@ -101,7 +122,7 @@ new class extends Component {
                                 <td class="text-right"><flux:button size="sm" :variant="$selectedUserId === $user->id ? 'primary' : 'ghost'" wire:click="selectUser({{ $user->id }})" wire:loading.attr="disabled" wire:target="selectUser" :aria-label="'Ver accesos de '.$user->name"><flux:icon.chevron-right class="size-4" /></flux:button></td>
                             </tr>
                         @empty
-                            <tr><td colspan="3"><div class="flex flex-col items-center gap-3 py-12 text-center"><span class="access-stat-icon"><flux:icon.magnifying-glass class="size-5" /></span><p class="text-sm font-semibold">No se encontraron usuarios</p><p class="access-muted text-xs">Prueba con otro nombre o correo.</p></div></td></tr>
+                            <tr><td colspan="3"><div class="flex flex-col items-center gap-3 px-4 py-12 text-center"><span class="access-stat-icon"><flux:icon.magnifying-glass class="size-5" /></span><p class="text-sm font-semibold">{{ $status === 'pending' && trim($search) === '' && $roleFilter === '' ? 'No hay usuarios pendientes de asignación' : 'No se encontraron usuarios con estos filtros' }}</p><p class="access-muted text-xs">{{ $status === 'pending' ? 'Consulta Con acceso, Sin vínculo válido o Todos para localizar otras cuentas.' : 'Prueba con otro nombre, correo o rol.' }}</p></div></td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -117,6 +138,7 @@ new class extends Component {
                         <span class="access-avatar access-avatar--large" aria-hidden="true">{{ $selectedUser->initials() }}</span>
                         <div class="min-w-0"><h3 class="break-words text-base font-semibold">{{ $selectedUser->name }}</h3><p class="access-muted mt-1 break-all text-xs">{{ $selectedUser->email }}</p></div>
                     </div>
+                    <div class="rounded-xl border border-zinc-200 p-3 dark:border-zinc-700"><p class="text-xs font-semibold">{{ $states[$selectedUser->id]['label'] }}</p><p class="access-muted mt-1 text-xs">{{ $states[$selectedUser->id]['reason'] }}</p></div>
                     <form wire:submit="saveRoles" class="space-y-4">
                         <fieldset class="space-y-3" @cannot('administracion.usuarios.asignar_roles') disabled @endcannot>
                             <legend class="mb-3 flex w-full items-center justify-between gap-3"><span class="text-sm font-semibold">Roles asignados</span><span class="access-badge">{{ count($selectedRoles) }} seleccionados</span></legend>

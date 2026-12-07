@@ -40,7 +40,7 @@
                                         if ($value instanceof \BackedEnum) { $value = $value->value; }
                                     @endphp
                                     <td class="max-w-96 leading-6">
-                                        @if (in_array($column, ['cuenta', 'codigo'], true) && $value !== null && $value !== '')
+                                        @if (in_array($column, ['cuenta', 'codigo', 'c_ing', 'c_inv', 'c_gas'], true) && $value !== null && $value !== '')
                                             <span class="catalog-code">{{ $value }}</span>
                                         @elseif (is_bool($value))
                                             <span class="catalog-pill">{{ $value ? 'Sí' : 'No' }}</span>
