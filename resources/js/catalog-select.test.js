@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 globalThis.document = { addEventListener() {} };
-globalThis.window = { innerWidth: 1200, innerHeight: 800 };
+globalThis.window = { innerWidth: 1200, innerHeight: 800, location: { origin: 'http://localhost' } };
 const { createCatalogSelect } = await import('./catalog-select.js');
 
 const options = [
@@ -12,8 +12,8 @@ const options = [
     { value: '0', label: 'No' },
 ];
 
-function select(choices = options, value = '', disabled = false) {
-    const state = createCatalogSelect(choices, value, disabled);
+function select(choices = options, value = '', disabled = false, remoteUrl = null) {
+    const state = createCatalogSelect(choices, value, disabled, remoteUrl);
     state.events = [];
     state.focused = '';
     state.$dispatch = (name, detail) => state.events.push({ name, detail });
@@ -161,4 +161,66 @@ test('a pending open does not show a stale panel after closing', () => {
     onOpen();
     assert.equal(state.open, false);
     assert.equal(state.focused, '');
+});
+
+test('remote catalogs search the server and return the chosen employee record with its code', async () => {
+    const employee = { id: 'E-1', name: 'José Solís', code: 'EMP-001' };
+    let request;
+    globalThis.fetch = async (url, options) => {
+        request = { url, options };
+        return { ok: true, json: async () => ({ data: [employee] }) };
+    };
+    const state = select([], '', false, '/requisiciones/empleados');
+    state.open = true;
+    state.query = 'jose EMP-001';
+    await state.searchRemote();
+    assert.equal(request.url.searchParams.get('q'), 'jose EMP-001');
+    assert.equal(request.options.credentials, 'same-origin');
+    assert.equal(state.visibleOptions[0].code, 'EMP-001');
+    state.chooseActive();
+    assert.equal(state.selectedLabel, 'José Solís');
+    assert.equal(state.open, false);
+    assert.deepEqual(state.events.at(-1).detail, { value: 'E-1', record: employee });
+});
+
+test('older remote responses cannot replace a newer lookup or revive a closed selector', async () => {
+    const pending = [];
+    globalThis.fetch = () => new Promise(resolve => pending.push(resolve));
+    const state = select([], '', false, '/requisiciones/empleados');
+    state.open = true;
+    state.query = 'Jose';
+    const first = state.searchRemote();
+    state.query = 'Maria';
+    const second = state.searchRemote();
+    pending[1]({ ok: true, json: async () => ({ data: [{ id: 'E2', name: 'Maria', code: '2' }] }) });
+    await second;
+    pending[0]({ ok: true, json: async () => ({ data: [{ id: 'E1', name: 'Jose', code: '1' }] }) });
+    await first;
+    assert.equal(state.visibleOptions[0].value, 'E2');
+    const third = state.searchRemote();
+    state.closeMenu();
+    pending[2]({ ok: true, json: async () => ({ data: [] }) });
+    await third;
+    assert.equal(state.visibleOptions[0].value, 'E2');
+    assert.equal(state.open, false);
+    assert.equal(state.remoteLoading, false);
+});
+
+test('failed remote searches preserve the selected name and permit retry without changing its value', async () => {
+    const employee = { id: 'E1', name: 'José Solís', code: '001' };
+    const state = select([], 'E1', false, '/requisiciones/empleados');
+    state.syncRemoteSelection(employee);
+    state.open = true;
+    globalThis.fetch = async () => ({ ok: false });
+    await state.searchRemote();
+    assert.ok(state.remoteError);
+    assert.equal(state.selectedLabel, employee.name);
+    assert.equal(state.value, 'E1');
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ data: [] }) });
+    await state.searchRemote();
+    assert.equal(state.remoteError, '');
+    assert.equal(state.selectedLabel, employee.name);
+    state.syncRemoteSelection(null);
+    state.value = '';
+    assert.equal(state.selectedLabel, '');
 });

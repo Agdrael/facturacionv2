@@ -2,7 +2,7 @@ function normalize(text) {
     return String(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
-export function createCatalogSelect(options = [], value = '', disabled = false) {
+export function createCatalogSelect(options = [], value = '', disabled = false, remoteUrl = null) {
     return {
         options,
         value: String(value ?? ''),
@@ -11,8 +11,15 @@ export function createCatalogSelect(options = [], value = '', disabled = false) 
         query: '',
         active: 0,
         panelStyle: {},
+        remoteUrl,
+        remoteSelection: null,
+        remoteLoading: false,
+        remoteError: '',
+        remoteSequence: 0,
+        remoteTimer: null,
 
         get matches() {
+            if (this.remoteUrl) return this.options;
             const words = normalize(this.query).trim().split(/\s+/).filter(Boolean);
             return this.options.filter(option => words.every(word => normalize(`${option.value} ${option.label}`).includes(word)));
         },
@@ -22,7 +29,48 @@ export function createCatalogSelect(options = [], value = '', disabled = false) 
         },
 
         get selectedLabel() {
-            return this.options.find(option => String(option.value) === this.value)?.label || this.value;
+            return this.options.find(option => String(option.value) === this.value)?.label
+                || (this.remoteSelection && String(this.remoteSelection.id) === this.value ? this.remoteSelection.name : this.value);
+        },
+
+        syncRemoteSelection(record) {
+            if (!this.remoteUrl || JSON.stringify(this.remoteSelection) === JSON.stringify(record || null)) return;
+            this.remoteSelection = record ? { ...record } : null;
+        },
+
+        queryChanged() {
+            this.active = 0;
+            if (!this.remoteUrl) return;
+            ++this.remoteSequence;
+            this.options = [];
+            this.remoteLoading = true;
+            this.remoteError = '';
+            clearTimeout(this.remoteTimer);
+            this.remoteTimer = setTimeout(() => this.searchRemote(), 250);
+        },
+
+        async searchRemote() {
+            if (!this.remoteUrl || !this.open || this.disabled) return;
+            clearTimeout(this.remoteTimer);
+            const sequence = ++this.remoteSequence;
+            this.remoteLoading = true;
+            this.remoteError = '';
+            try {
+                const url = new URL(this.remoteUrl, window.location.origin);
+                url.searchParams.set('q', this.query.trim());
+                const response = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                if (!response.ok) throw new Error();
+                const result = await response.json();
+                if (sequence !== this.remoteSequence) return;
+                this.options = result.data.map(record => ({ value: String(record.id), label: record.name, code: record.code, record }));
+                this.active = 0;
+            } catch {
+                if (sequence !== this.remoteSequence) return;
+                this.options = [];
+                this.remoteError = 'No se pudieron cargar las opciones. Intenta nuevamente.';
+            } finally {
+                if (sequence === this.remoteSequence) this.remoteLoading = false;
+            }
         },
 
         setOptions(options, disabled = false) {
@@ -49,6 +97,10 @@ export function createCatalogSelect(options = [], value = '', disabled = false) 
             this.query = '';
             this.active = last ? this.visibleOptions.length - 1 : Math.max(0, this.visibleOptions.findIndex(option => String(option.value) === this.value));
             this.open = true;
+            if (this.remoteUrl) {
+                this.options = [];
+                this.searchRemote();
+            }
             this.$nextTick(() => {
                 if (!this.open) return;
                 const panel = this.$refs.panel;
@@ -62,6 +114,9 @@ export function createCatalogSelect(options = [], value = '', disabled = false) 
 
         closeMenu(focus = false) {
             this.open = false;
+            clearTimeout(this.remoteTimer);
+            ++this.remoteSequence;
+            this.remoteLoading = false;
             const panel = this.$refs.panel;
             if (panel?.hidePopover && panel.matches(':popover-open')) panel.hidePopover();
             if (focus) this.$refs.trigger.focus();
@@ -83,10 +138,12 @@ export function createCatalogSelect(options = [], value = '', disabled = false) 
 
         choose(value) {
             if (this.disabled || !this.options.some(option => String(option.value) === String(value))) return;
+            const record = this.options.find(option => String(option.value) === String(value))?.record;
+            if (this.remoteUrl) this.remoteSelection = record ? { ...record } : null;
             this.value = String(value);
             this.closeMenu(true);
             this.$nextTick(() => this.$refs.trigger.dispatchEvent(new CustomEvent('change', {
-                bubbles: true, detail: { value: this.value },
+                bubbles: true, detail: { value: this.value, ...(this.remoteUrl ? { record } : {}) },
             })));
         },
 

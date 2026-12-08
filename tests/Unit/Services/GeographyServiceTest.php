@@ -77,3 +77,30 @@ test('case accents and repeated spaces do not prevent an exact name corresponden
 
     expect(app(GeographyService::class)->fiscalAddress('05', '28', '96', 'Dirección')['distrito'])->toBe('11');
 });
+
+test('Antiguo Cuscatlan resolves the abbreviated catalog name without confusing Nuevo Cuscatlan', function (string $name) {
+    prepareFiscalGeography();
+    $catalog = DB::connection('dtesantacecilia');
+    $catalog->table('public.distritos')->insert(['id' => 97, 'nombre' => $name, 'departamento_codigo' => '05', 'municipio_codigo' => 28]);
+    $catalog->table('public.CAT-013')->insert([
+        ['codigo' => '01', 'valores' => 'ANTGO CUSCATLÁN', 'departamento' => '05'],
+        ['codigo' => '10', 'valores' => 'NUEVO CUSCATLÁN', 'departamento' => '05'],
+    ]);
+
+    $address = app(GeographyService::class)->fiscalAddress('05', '28', '97', 'Dirección');
+
+    expect($address['distrito'])->toBe('01');
+})->with(['Antiguo Cuscatlán', '  ántgo   cuscatlán  ']);
+
+test('abbreviated and full names with conflicting fiscal codes still require correction', function () {
+    prepareFiscalGeography();
+    $catalog = DB::connection('dtesantacecilia');
+    $catalog->table('public.distritos')->insert(['id' => 97, 'nombre' => 'Antiguo Cuscatlán', 'departamento_codigo' => '05', 'municipio_codigo' => 28]);
+    $catalog->table('public.CAT-013')->insert([
+        ['codigo' => '01', 'valores' => 'ANTGO CUSCATLÁN', 'departamento' => '05'],
+        ['codigo' => '02', 'valores' => 'ANTIGUO CUSCATLÁN', 'departamento' => '05'],
+    ]);
+
+    expect(fn () => app(GeographyService::class)->fiscalAddress('05', '28', '97', 'Dirección'))
+        ->toThrow(ValidationException::class, 'No hay un código fiscal único');
+});

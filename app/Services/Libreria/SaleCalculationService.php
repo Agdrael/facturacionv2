@@ -15,7 +15,7 @@ class SaleCalculationService
     /** @param array<string, mixed> $data
      * @return array<string, mixed>
      */
-    public function calculate(array $data): array
+    public function calculate(array $data, bool $requisition = false): array
     {
         $products = $this->products->query()->whereIn('id_producto', array_column($data['items'], 'productId'))->get()->keyBy('id_producto');
         $lines = [];
@@ -55,7 +55,7 @@ class SaleCalculationService
                 if ($error !== null) {
                     throw ValidationException::withMessages(['items.'.$index => $error]);
                 }
-                $key = ! empty($item['cfpRequestLineId']) ? 'cfp:'.$item['cfpRequestLineId'] : (empty($item['registrationRequestLineId']) ? 'product:'.$product->getKey() : 'registration:'.$item['registrationRequestLineId']);
+                $key = $requisition ? 'requisition:'.($item['lineKey'] ?? '') : (! empty($item['cfpRequestLineId']) ? 'cfp:'.$item['cfpRequestLineId'] : (empty($item['registrationRequestLineId']) ? 'product:'.$product->getKey() : 'registration:'.$item['registrationRequestLineId']));
                 if (! empty($data['cfpRequestId']) && isset($item['_cfpNetPrice'])) {
                     $price = $item['_cfpNetPrice'];
                 } elseif ($product->getAttribute('tipo_prec') === 'V') {
@@ -107,6 +107,7 @@ class SaleCalculationService
                 'grossPrice' => (string) BigDecimal::of($price)->multipliedBy($taxable ? '1.13' : '1')->toScale(8, RoundingMode::HalfUp), 'tuition' => $academic,
                 'registrationRequestLineId' => $item['registrationRequestLineId'] ?? null,
                 'cfpRequestLineId' => $item['cfpRequestLineId'] ?? null,
+                'requisitionLineKey' => $requisition ? $item['lineKey'] : null,
             ];
         }
         $summary = $this->summarize($lines, $data['document']['type']);

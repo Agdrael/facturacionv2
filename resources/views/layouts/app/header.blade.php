@@ -13,7 +13,7 @@
                 <flux:navbar.item icon="layout-grid" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
                     {{ __('Inicio') }}
                 </flux:navbar.item>
-                @canany(['libreria.ventas.ver', 'libreria.cajas.ver', 'libreria.recibos.ver'])
+                @canany(['libreria.ventas.ver', 'libreria.cajas.ver', 'libreria.recibos.ver', 'libreria.requisiciones.ver'])
                 <flux:dropdown>
                     <flux:navbar.item icon="book-open" icon:trailing="chevron-down" :current="request()->routeIs('libreria.*')">Librería</flux:navbar.item>
                     <flux:navmenu>
@@ -25,6 +25,7 @@
                         @endcan
                         @if (config('receipts.enabled'))
                             @can('libreria.recibos.ver')<flux:navmenu.item :href="route('libreria.recibos.index')" wire:navigate>Recibos</flux:navmenu.item>@endcan
+                        @can('libreria.requisiciones.ver')<flux:navmenu.item :href="route('libreria.requisiciones.index')" wire:navigate>Requisiciones</flux:navmenu.item>@endcan
                         @endif
                     </flux:navmenu>
                 </flux:dropdown>
@@ -74,7 +75,7 @@
                     <flux:sidebar.item icon="layout-grid" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
                         {{ __('Inicio') }}
                     </flux:sidebar.item>
-                    @canany(['libreria.ventas.ver', 'libreria.cajas.ver', 'libreria.recibos.ver'])
+                    @canany(['libreria.ventas.ver', 'libreria.cajas.ver', 'libreria.recibos.ver', 'libreria.requisiciones.ver'])
                     <flux:sidebar.group heading="Librería" icon="book-open" expandable :expanded="request()->routeIs('libreria.*')">
                         @can('libreria.ventas.ver')
                             <flux:sidebar.item :href="route('libreria.venta')" :current="request()->routeIs('libreria.venta')" wire:navigate>Venta</flux:sidebar.item>
@@ -84,6 +85,7 @@
                         @endcan
                         @if (config('receipts.enabled'))
                             @can('libreria.recibos.ver')<flux:sidebar.item :href="route('libreria.recibos.index')" :current="request()->routeIs('libreria.recibos.*')" wire:navigate>Recibos</flux:sidebar.item>@endcan
+                        @can('libreria.requisiciones.ver')<flux:sidebar.item :href="route('libreria.requisiciones.index')" :current="request()->routeIs('libreria.requisiciones.*')" wire:navigate>Requisiciones</flux:sidebar.item>@endcan
                         @endif
                     </flux:sidebar.group>
                     @endcanany

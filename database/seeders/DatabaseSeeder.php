@@ -20,5 +20,6 @@ class DatabaseSeeder extends Seeder
         $this->call(RegistrationControlSeeder::class);
         $this->call(CfpControlSeeder::class);
         $this->call(ReportControlSeeder::class);
+        $this->call(RequisitionControlSeeder::class);
     }
 }

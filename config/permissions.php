@@ -51,4 +51,8 @@ foreach (['ver' => 'Consultar solicitudes pendientes de CFP', 'facturar' => 'Fac
     $catalog['libreria.solicitudes_cfp.'.$action] = $description;
 }
 
+foreach (['ver' => 'Consultar requisiciones de la caja', 'ver_todas' => 'Consultar requisiciones de todas las cajas', 'crear' => 'Emitir requisiciones', 'descargar' => 'Descargar copias internas de requisiciones'] as $action => $description) {
+    $catalog['libreria.requisiciones.'.$action] = $description;
+}
+
 return ['catalog' => $catalog];

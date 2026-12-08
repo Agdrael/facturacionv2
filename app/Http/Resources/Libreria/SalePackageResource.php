@@ -22,7 +22,7 @@ class SalePackageResource extends JsonResource
             'category' => 'paquetes',
             'componentsCount' => (int) $this->resource->components_count,
             'canSelect' => (int) $this->resource->components_count > 0,
-            'detailUrl' => route('libreria.paquetes.show', ['package' => $this->resource->id_paquete], false),
+            'detailUrl' => route($request->routeIs('libreria.requisiciones.*') ? 'libreria.requisiciones.packages.show' : 'libreria.paquetes.show', ['package' => $this->resource->id_paquete], false),
         ];
     }
 }

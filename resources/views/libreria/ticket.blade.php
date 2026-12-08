@@ -28,11 +28,15 @@
 <p class="center small"><strong>Fecha de emisión:</strong> {{ \Carbon\CarbonImmutable::parse($id['fecEmi'])->format('d/m/Y') }} {{ $id['horEmi'] ?? '' }}</p>
 @endfragment
 @fragment('detail')
+@if ($requisition ?? null)
+<h2>REQUISICIÓN INTERNA · {{ $requisition['folio'] }}</h2>
+<p class="small"><strong>Receptor:</strong> {{ $document['receptor']['nombre'] }}<br><strong>Estado DTE:</strong> {{ $journal->requisitionState }}</p>
+@endif
 <table width="100%" cellpadding="2">
     <thead><tr><th width="68%">Descripción</th><th width="32%" align="right">Importe</th></tr></thead>
     <tbody>
         @foreach ($document['cuerpoDocumento'] as $line)
-            <tr><td width="68%">{{ $line['descripcion'] }}<br><span class="small">{{ rtrim(rtrim(number_format((float) $line['cantidad'], 2, '.', ''), '0'), '.') }} × ${{ number_format((float) $line['precioUni'], 2) }}@if ($line['montoDescu'] > 0)<br>Descuento: ${{ number_format((float) $line['montoDescu'], 2) }}@endif</span></td><td width="32%" align="right">${{ number_format((float) $line['ventaGravada'] + (float) $line['ventaExenta'] + (float) $line['ventaNoSuj'], 2) }}</td></tr>
+            <tr><td width="68%">{{ $line['descripcion'] }}@if ($requisition ?? null)@include('libreria.partials.requisicion-ticket', ['internal' => $requisition['lines'][$loop->index]])@endif<br><span class="small">{{ rtrim(rtrim(number_format((float) $line['cantidad'], 2, '.', ''), '0'), '.') }} × ${{ number_format((float) $line['precioUni'], 2) }}@if ($line['montoDescu'] > 0)<br>Descuento: ${{ number_format((float) $line['montoDescu'], 2) }}@endif</span></td><td width="32%" align="right">${{ number_format((float) $line['ventaGravada'] + (float) $line['ventaExenta'] + (float) $line['ventaNoSuj'], 2) }}</td></tr>
         @endforeach
     </tbody>
 </table>
@@ -51,5 +55,6 @@
     <p class="small">{{ match ($payment['codigo']) { '01' => 'Efectivo', '02' => 'Tarjeta débito', '03' => 'Tarjeta crédito', '04' => 'Cheque', '05' => 'Transferencia', null => 'Saldo a crédito', default => 'Pago '.$payment['codigo'] } }}: ${{ number_format((float) $payment['montoPago'], 2) }}@if ($payment['referencia'] ?? null) · {{ $payment['referencia'] }}@endif</p>
 @endforeach
 @if ($summary['observaciones'] ?? null)<p class="small"><strong>Observaciones:</strong> {{ $summary['observaciones'] }}</p>@endif
+@if (($requisition['observation'] ?? null))<p class="small"><strong>Observación interna:</strong><br>{!! nl2br(e($requisition['observation'])) !!}</p>@endif
 <p class="center small">Representación gráfica del DTE</p>
 @endfragment

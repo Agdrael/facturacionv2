@@ -15,7 +15,7 @@
                     <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
                         {{ __('Inicio') }}
                     </flux:sidebar.item>
-                    @canany(['libreria.ventas.ver', 'libreria.cajas.ver', 'libreria.recibos.ver', 'libreria.reportes.ventas', 'libreria.reportes.recibos'])
+                    @canany(['libreria.ventas.ver', 'libreria.cajas.ver', 'libreria.recibos.ver', 'libreria.requisiciones.ver', 'libreria.reportes.ventas', 'libreria.reportes.recibos'])
                     <flux:sidebar.group heading="Librería" icon="book-open" expandable :expanded="request()->routeIs('libreria.*')">
                         @can('libreria.ventas.ver')
                             <flux:sidebar.item :href="route('libreria.venta')" :current="request()->routeIs('libreria.venta')" wire:navigate>Venta</flux:sidebar.item>
@@ -25,6 +25,7 @@
                         @endcan
                         @if (config('receipts.enabled'))
                             @can('libreria.recibos.ver')<flux:sidebar.item :href="route('libreria.recibos.index')" :current="request()->routeIs('libreria.recibos.*')" wire:navigate>Recibos</flux:sidebar.item>@endcan
+                        @can('libreria.requisiciones.ver')<flux:sidebar.item :href="route('libreria.requisiciones.index')" :current="request()->routeIs('libreria.requisiciones.*')" wire:navigate>Requisiciones</flux:sidebar.item>@endcan
                         @endif
                         @canany(['libreria.reportes.ventas', 'libreria.reportes.recibos'])
                             <flux:sidebar.item :href="route('libreria.reportes.index')" :current="request()->routeIs('libreria.reportes.*')" wire:navigate>Reportes</flux:sidebar.item>

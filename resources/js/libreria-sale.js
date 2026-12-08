@@ -1,3 +1,4 @@
+import { applyRequisitionWorkspace } from './libreria-requisitions.js';
 import { createTuitionState } from './libreria-tuition.js';
 import { createGenerationState } from './libreria-generation.js';
 import { createCfpState } from './libreria-cfp.js';
@@ -144,7 +145,7 @@ export function createSaleWorkspace(options = {}) {
 
         get filteredHistory() {
             const search = this.normalize(this.historySearch);
-            return this.history.filter(sale => this.normalize(`${sale.id} ${sale.client} ${sale.status}`).includes(search));
+            return this.history.filter(sale => this.normalize(`${sale.id} ${sale.folio || ''} ${sale.client} ${sale.status}`).includes(search));
         },
 
         lineSubtotal(item) {
@@ -343,7 +344,7 @@ export function createSaleWorkspace(options = {}) {
                 const errors = [];
                 for (const product of data.products) {
                     const existing = this.items.find(item => item.id === product.id);
-                    const requested = Math.round(((Number(existing?.quantity) || 0) + Number(product.quantity)) * 100) / 100;
+                    const requested = Math.round(((options.requisition ? 0 : Number(existing?.quantity) || 0) + Number(product.quantity)) * 100) / 100;
                     if (!product.canSelect || !Number.isFinite(product.quantity) || product.quantity <= 0 || requested > this.stockLimit(product)) {
                         errors.push(`${product.name}: ${product.configurationError || 'la cantidad del paquete y de la venta supera las existencias disponibles.'}`);
                     }
@@ -623,7 +624,8 @@ export function createSaleWorkspace(options = {}) {
     Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createGenerationState()));
     Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createRegistrationState()));
     Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createCfpState()));
-    return Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createTuitionState(options)));
+    Object.defineProperties(workspace, Object.getOwnPropertyDescriptors(createTuitionState(options)));
+    return options.requisition ? applyRequisitionWorkspace(workspace) : workspace;
 }
 
 document.addEventListener('alpine:init', () => {

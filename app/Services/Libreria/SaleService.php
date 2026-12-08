@@ -7,13 +7,14 @@ use App\Models\User;
 use App\Services\Dte\SaleDteService;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class SaleService
 {
-    public function __construct(private SaleInventoryService $inventory, private SaleCalculationService $calculator, private SaleDteService $dtes, private CashRegisterService $cash, private RegistrationRequestService $registrations, private CfpRequestService $cfp) {}
+    public function __construct(private SaleInventoryService $inventory, private SaleCalculationService $calculator, private SaleDteService $dtes, private CashRegisterService $cash, private RegistrationRequestService $registrations, private CfpRequestService $cfp, private RequisitionService $requisitions) {}
 
     /** @param array<string, mixed> $data
      * @return array<string, mixed>
@@ -26,8 +27,34 @@ class SaleService
         return $this->inventory->withLockedStock($this->stockItems($data), fn (): array => $this->calculator->calculate($data));
     }
 
+    /** @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    public function quoteRequisition(array $data, User $user): array
+    {
+        $this->requisitions->authorizeCreation($user);
+        $this->requisitions->snapshots($data);
+        $data = $this->requisitions->fiscalData($data);
+
+        return $this->inventory->withLockedStock($this->stockItems($data), fn (): array => $this->calculator->calculate($data, true));
+    }
+
+    /** @param array<string, mixed> $data */
+    public function generateRequisition(array $data, User $user): int
+    {
+        $this->requisitions->authorizeCreation($user);
+
+        return $this->generateDocument($data, $user, true);
+    }
+
     /** @param array<string, mixed> $data */
     public function generate(array $data, User $user): int
+    {
+        return $this->generateDocument($data, $user, false);
+    }
+
+    /** @param array<string, mixed> $data */
+    private function generateDocument(array $data, User $user, bool $requisition): int
     {
         if (! empty($data['registrationRequestId'])) {
             $this->registrations->authorizeBilling($user);
@@ -41,11 +68,12 @@ class SaleService
             }
         }
 
-        return DB::transaction(function () use ($data, $user): int {
+        return DB::transaction(function () use ($data, $user, $requisition): int {
             if (DB::connection()->getDriverName() === 'pgsql') {
                 DB::select("SELECT pg_advisory_xact_lock(hashtext('libreria.generar_dte'), hashtext(?))", [$data['requestKey']]);
             }
-            $hash = hash('sha256', json_encode($data, JSON_THROW_ON_ERROR));
+            $hashData = $requisition ? ['requisition' => Arr::except($data, ['client', 'observation', 'document', 'operation', 'installments', 'term'])] : $data;
+            $hash = hash('sha256', json_encode($hashData, JSON_THROW_ON_ERROR));
             $existing = DB::table('libreria.venta_dtes')->where('request_key', $data['requestKey'])->first();
             if ($existing !== null) {
                 abort_unless((int) $existing->user_id === (int) $user->id, 403);
@@ -57,11 +85,16 @@ class SaleService
             }
 
             $sessionId = $this->cash->saleSession($user);
+            $internalData = $data;
+            $snapshots = $requisition ? $this->requisitions->snapshots($data) : [];
+            if ($requisition) {
+                $data = $this->requisitions->fiscalData($data);
+            }
             $data = $this->registrations->prepareSale($data, $user, true);
             $data = $this->cfp->prepareSale($data, $user, true);
 
-            return $this->inventory->withLockedStock($this->stockItems($data), function (array $allocations) use ($data, $user, $hash, $sessionId): int {
-                $calculation = $this->calculator->calculate($data);
+            return $this->inventory->withLockedStock($this->stockItems($data), function (array $allocations) use ($data, $user, $hash, $sessionId, $requisition, $internalData, $snapshots): int {
+                $calculation = $this->calculator->calculate($data, $requisition);
                 if (! BigDecimal::of((string) $data['total'])->isEqualTo($calculation['total'])) {
                     throw ValidationException::withMessages(['total' => 'El total cambió a $'.$calculation['total'].'. Vuelve a confirmar los productos y revisa el pago.']);
                 }
@@ -100,9 +133,10 @@ class SaleService
                     ...($sessionId === null ? [] : ['caja_sesion_id' => $sessionId]),
                 ]);
                 $prices = [];
+                $lineIds = [];
                 foreach ($calculation['lines'] as $line) {
                     $prices[$line['productId']] = $line['netPrice'];
-                    DB::table('libreria.venta_detalles')->insert([
+                    $detailId = DB::table('libreria.venta_detalles')->insertGetId([
                         'venta_id' => $saleId, 'producto_id' => $line['productId'], 'carnet_estudiante' => $line['tuition']['studentId'] ?? null,
                         'nombre' => $line['name'], 'cantidad' => $line['quantity'], 'valor_unitario' => $line['netPrice'], 'valor_unitario_iva' => $line['grossPrice'],
                         'porcentaje_descuento' => $line['discountPercent'], 'valor_descuento' => $line['netDiscount'],
@@ -111,14 +145,17 @@ class SaleService
                         ...(empty($line['registrationRequestLineId']) ? [] : ['registro_solicitud_detalle_id' => $line['registrationRequestLineId']]),
                         ...(empty($line['cfpRequestLineId']) ? [] : ['cfp_solicitud_detalle_id' => $line['cfpRequestLineId']]),
                     ]);
+                    if ($requisition) {
+                        $lineIds[$line['requisitionLineKey']] = $detailId;
+                    }
                     if ($line['tuition'] !== null) {
                         $fee = $line['tuition'];
                         DB::table('libreria.venta_cuotas')->insert(['venta_id' => $saleId, 'saldo_id' => $fee['balanceId'], 'financiamiento' => $fee['fundingType'],
                             'carnet_estudiante' => $fee['studentId'], 'anio' => $fee['schoolYear'], 'mes' => $fee['month'], 'monto' => $line['netAmount'], 'ambiente' => $document['identificacion']['ambiente']]);
                     }
                 }
-                if (! empty($data['cfpRequestId'])) {
-                    $prices = $this->cfp->inventoryPrices($calculation['lines']);
+                if ($requisition || ! empty($data['cfpRequestId'])) {
+                    $prices = $this->inventory->weightedPrices($calculation['lines']);
                 }
                 $inventoryId = $this->inventory->recordDocument($allocations, $prices, $data['document']['type'], $uuid, $data['document']['date'], (string) $user->id);
 
@@ -129,6 +166,9 @@ class SaleService
                     'pagos' => json_encode(['received' => $data['payments'], 'paid' => (string) $paid, 'change' => $calculation['change']], JSON_THROW_ON_ERROR),
                     'inventario_doc_id' => $inventoryId, 'created_at' => now(), 'updated_at' => now(),
                 ]);
+                if ($requisition) {
+                    $this->requisitions->record($internalData, $snapshots, $lineIds, $saleId, $journalId, $user);
+                }
                 $this->registrations->complete($data, $journalId, $user, $calculation);
                 $this->cfp->complete($data, $journalId, $user, $calculation);
 

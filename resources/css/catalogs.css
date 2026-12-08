@@ -101,7 +101,9 @@
 .catalog-select {
     position: relative;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     min-width: 0;
+    max-width: 100%;
     gap: .5rem;
 }
 
@@ -124,6 +126,8 @@
 .catalog-select__trigger {
     display: flex;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     align-items: center;
     justify-content: space-between;
     gap: .75rem;
@@ -176,15 +180,23 @@
 .catalog-select__selection,
 .catalog-select__option-content {
     display: flex;
+    flex: 1 1 0%;
     min-width: 0;
     align-items: center;
     gap: .65rem;
 }
 
 .catalog-select__text {
+    min-width: 0;
+    flex: 1 1 auto;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.catalog-select__option-content > span:not(.catalog-select__code) {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .catalog-select__placeholder {

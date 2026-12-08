@@ -51,7 +51,7 @@ class CfpRequestService
         'reason' => 'motivo de cancelación',
     ];
 
-    public function __construct(private SaleProductCatalogService $catalog, private StudentSearchService $studentSearch, private SaleCalculationService $calculator) {}
+    public function __construct(private SaleProductCatalogService $catalog, private StudentSearchService $studentSearch, private SaleCalculationService $calculator, private SaleInventoryService $inventory) {}
 
     /** @return list<array<string, mixed>> */
     public function products(string $search = ''): array
@@ -283,19 +283,7 @@ class CfpRequestService
      */
     public function inventoryPrices(array $lines): array
     {
-        $amounts = [];
-        $quantities = [];
-        foreach ($lines as $line) {
-            $id = $line['productId'];
-            $amounts[$id] = ($amounts[$id] ?? BigDecimal::of(0))->plus(BigDecimal::of($line['netPrice'])->multipliedBy($line['quantity']));
-            $quantities[$id] = ($quantities[$id] ?? BigDecimal::of(0))->plus($line['quantity']);
-        }
-        $prices = [];
-        foreach ($amounts as $id => $amount) {
-            $prices[$id] = (string) $amount->dividedBy($quantities[$id], 8, RoundingMode::HalfUp);
-        }
-
-        return $prices;
+        return $this->inventory->weightedPrices($lines);
     }
 
     private function eligible(Producto $product): bool

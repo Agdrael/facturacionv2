@@ -3,6 +3,8 @@
 namespace App\Services\Libreria;
 
 use App\Models\Contaduria\Producto;
+use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
 use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -13,6 +15,26 @@ use Illuminate\Validation\ValidationException;
  */
 class SaleInventoryService
 {
+    /** @param list<array<string, mixed>> $lines
+     * @return array<int, string>
+     */
+    public function weightedPrices(array $lines): array
+    {
+        $amounts = [];
+        $quantities = [];
+        foreach ($lines as $line) {
+            $id = $line['productId'];
+            $amounts[$id] = ($amounts[$id] ?? BigDecimal::of(0))->plus(BigDecimal::of($line['netPrice'])->multipliedBy($line['quantity']));
+            $quantities[$id] = ($quantities[$id] ?? BigDecimal::of(0))->plus($line['quantity']);
+        }
+        $prices = [];
+        foreach ($amounts as $id => $amount) {
+            $prices[$id] = (string) $amount->dividedBy($quantities[$id], 8, RoundingMode::HalfUp);
+        }
+
+        return $prices;
+    }
+
     /**
      * The existing inv triggers maintain stock and kardex from these source documents.
      *

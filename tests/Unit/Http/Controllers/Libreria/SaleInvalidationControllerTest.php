@@ -19,7 +19,7 @@ beforeEach(function () {
     config(['database.default' => 'sqlite', 'database.connections.sqlite' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => false],
         'database.connections.dtesantacecilia' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
         'services.factec.username' => 'test-user', 'services.factec.password' => 'test-password', 'services.factec.base_url' => 'https://factec.example.test',
-        'services.factec.environment' => '00', 'services.factec.transmission_enabled' => true]);
+        'services.factec.environment' => '00', 'services.factec.transmission_enabled' => true, 'receipts.enabled' => false]);
     DB::purge('sqlite');
     DB::purge('dtesantacecilia');
     $this->withoutVite();

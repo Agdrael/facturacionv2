@@ -39,7 +39,9 @@
     <div class="flex flex-col gap-4"><h2 id="sale-product-configuration-title" class="text-lg font-semibold">Revisa el producto antes de agregarlo</h2><p class="whitespace-pre-line text-sm" x-text="catalogConfigurationError"></p><flux:modal.close><flux:button variant="primary">Entendido</flux:button></flux:modal.close></div>
 </flux:modal>
 
+@unless ($requisitionMode ?? false)
 @include('libreria.partials.venta-colegiaturas')
+@endunless
 
 @include('libreria.partials.venta-clientes')
 
@@ -105,7 +107,7 @@
             <flux:input label="Documento de tercero" x-model="document.thirdPartyDocument" x-bind:disabled="!hasBillingClient || !document.thirdPartyType" maxlength="40" placeholder="Si aplica" />
             <flux:input label="Cuenta a abonar" x-model="document.creditAccount" maxlength="100" />
             <flux:input label="Cuenta contable" x-model="document.account" maxlength="30" />
-            <flux:input label="Descuento general (%)" type="number" min="0" max="100" step="0.01" x-model.number="document.discount" x-bind:readonly="!!cfpRequest" x-on:change="document.discount = Math.min(100, Math.max(0, Number(document.discount) || 0))" />
+            <flux:input label="Descuento general (%)" type="number" min="0" max="100" step="0.01" x-model.number="document.discount" x-bind:readonly="!!cfpRequest || saleCatalogs.requisition" x-on:change="document.discount = Math.min(100, Math.max(0, Number(document.discount) || 0))" />
         </div>
         <p class="text-xs leading-5 text-zinc-500 dark:text-zinc-400">El descuento general se aplica después de los descuentos por producto.</p>
         <div class="flex justify-end border-t border-zinc-200 pt-4 dark:border-brand-paper/10"><flux:modal.close><flux:button variant="primary">Volver a la venta</flux:button></flux:modal.close></div>
@@ -119,7 +121,7 @@
         <div class="grid gap-5 md:grid-cols-[minmax(0,1fr)_15rem]">
             <div class="flex min-w-0 flex-col gap-5">
                 <div class="grid gap-3 sm:grid-cols-3">
-                    <div class="sm:col-span-3"><flux:select label="Operación" x-model="operation">@foreach ($saleCatalogs['operations'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select></div>
+                    <div class="sm:col-span-3"><flux:select label="Operación" x-model="operation" x-bind:disabled="saleCatalogs.requisition">@foreach ($saleCatalogs['operations'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select></div>
                     <div x-show="operation === '2'" x-cloak class="sm:col-span-1"><flux:input label="Número de pagos" type="number" min="1" step="1" x-model.number="installments" x-bind:required="operation === '2'" /></div>
                     <div x-show="operation === '2'" x-cloak class="sm:col-span-2"><flux:select label="Plazos" x-model="term">@foreach ($saleCatalogs['creditTerms'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select></div>
                 </div>

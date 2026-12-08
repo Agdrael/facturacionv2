@@ -1,4 +1,4 @@
-<x-layouts::app :title="'Historial de ventas · Librería'">
+<x-layouts::app :title="(($requisitionMode ?? false) ? 'Historial de requisiciones' : 'Historial de ventas') . ' · Librería'">
     <section x-data="libreriaSale(@js($saleCatalogs))" class="space-y-6">
         @if ($cashClosed ?? false)
             <flux:callout icon="lock-closed" variant="warning">
@@ -9,7 +9,7 @@
                 @endcan
             </flux:callout>
         @endif
-        <flux:heading size="xl">Historial de ventas</flux:heading>
+        <flux:heading size="xl">{{ ($requisitionMode ?? false) ? 'Historial de requisiciones' : 'Historial de ventas' }}</flux:heading>
         <flux:text>Consulta las ventas y atiende las invalidaciones autorizadas.</flux:text>
         <flux:button variant="primary" x-on:click="openHistory()">Consultar historial</flux:button>
         @include('libreria.partials.venta-historial')

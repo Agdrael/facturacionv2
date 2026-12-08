@@ -26,7 +26,14 @@ class GeographyService
             throw ValidationException::withMessages([$errorKey => 'Selecciona un distrito que corresponda al departamento y municipio de la dirección.']);
         }
 
-        $normalize = fn (string $name): string => Str::upper(Str::ascii(preg_replace('/\s+/u', ' ', trim($name)) ?? ''));
+        $normalize = function (string $name): string {
+            $name = Str::upper(Str::ascii(preg_replace('/\s+/u', ' ', trim($name)) ?? ''));
+
+            return match ($name) {
+                'ANTGO CUSCATLAN' => 'ANTIGUO CUSCATLAN',
+                default => $name,
+            };
+        };
 
         $name = $normalize((string) $district->getAttribute('nombre'));
         $codes = DB::connection('dtesantacecilia')->table('public.CAT-013')->where('departamento', $department)->get(['codigo', 'valores'])

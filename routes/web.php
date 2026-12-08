@@ -12,6 +12,7 @@ use App\Http\Controllers\Libreria\CfpRequestController;
 use App\Http\Controllers\Libreria\LegacyCashBridgeController;
 use App\Http\Controllers\Libreria\ReceiptController;
 use App\Http\Controllers\Libreria\RegistrationRequestController;
+use App\Http\Controllers\Libreria\RequisitionController;
 use App\Http\Controllers\Libreria\SaleClientController;
 use App\Http\Controllers\Libreria\SaleController;
 use App\Http\Controllers\Libreria\SaleGenerationController;
@@ -94,6 +95,22 @@ Route::middleware([
             Route::put('{record}', 'update')->name('update');
             Route::delete('{record}', 'destroy')->name('destroy');
         });
+    Route::prefix('libreria/requisiciones')->name('libreria.requisiciones.')->middleware('can:libreria.requisiciones.ver')->group(function () {
+        Route::get('/', [RequisitionController::class, 'index'])->name('index');
+        Route::get('historial', [RequisitionController::class, 'history'])->name('history');
+        Route::middleware(['can:libreria.requisiciones.crear', 'can:libreria.ventas.crear', 'can:libreria.ventas.transmitir'])->group(function () {
+            Route::get('productos', SaleProductController::class)->name('products');
+            Route::get('paquetes', [SalePackageController::class, 'index'])->name('packages');
+            Route::get('paquetes/{package}', [SalePackageController::class, 'show'])->whereNumber('package')->name('packages.show');
+            Route::post('disponibilidad', SaleStockController::class)->name('stock');
+            Route::get('departamentos', [RequisitionController::class, 'departments'])->name('departments');
+            Route::get('empleados', [RequisitionController::class, 'employees'])->name('employees');
+            Route::post('cotizar', [RequisitionController::class, 'quote'])->name('quote');
+            Route::post('/', [RequisitionController::class, 'store'])->name('store');
+        });
+        Route::get('{requisition}', [RequisitionController::class, 'show'])->whereNumber('requisition')->name('show');
+        Route::get('{requisition}/ticket', [RequisitionController::class, 'ticket'])->whereNumber('requisition')->middleware('can:libreria.requisiciones.descargar')->name('ticket');
+    });
     Route::get('libreria/venta', SaleController::class)->middleware('can:libreria.ventas.ver')->name('libreria.venta');
     Route::get('libreria/ventas/{journal}/ticket', SaleTicketController::class)->whereNumber('journal')->middleware('can:libreria.ventas.ver')->name('libreria.ventas.ticket');
     Route::prefix('libreria/ventas/{journal}/invalidacion')->middleware('can:libreria.ventas.invalidar')->whereNumber('journal')->name('libreria.ventas.invalidacion.')->controller(SaleInvalidationController::class)->group(function () {
