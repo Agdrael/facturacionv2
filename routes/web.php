@@ -9,6 +9,7 @@ use App\Http\Controllers\Contaduria\PackageController;
 use App\Http\Controllers\Libreria\CashReconciliationController;
 use App\Http\Controllers\Libreria\CashRegisterController;
 use App\Http\Controllers\Libreria\CfpRequestController;
+use App\Http\Controllers\Libreria\DteHistoryPrintController;
 use App\Http\Controllers\Libreria\LegacyCashBridgeController;
 use App\Http\Controllers\Libreria\ReceiptController;
 use App\Http\Controllers\Libreria\RegistrationRequestController;
@@ -49,6 +50,9 @@ Route::middleware([
     ResolvePuntoVentaById::class,
 ])->group(function () {
     Route::livewire('dashboard', 'pages::dashboard')->name('dashboard');
+    Route::livewire('libreria/dtes', 'pages::libreria.dtes')->middleware('can:libreria.dtes.ver')->name('libreria.dtes.index');
+    Route::get('libreria/dtes/{id}/pdf', DteHistoryPrintController::class)->whereNumber('id')
+        ->middleware(['can:libreria.dtes.ver', 'can:libreria.dtes.imprimir'])->name('libreria.dtes.imprimir');
     foreach (['libreria', 'contaduria'] as $area) {
         Route::get($area.'/reportes', [ReportController::class, 'index'])->defaults('area', $area)
             ->name($area.'.reportes.index');

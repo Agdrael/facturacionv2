@@ -1,0 +1,308 @@
+<?php
+
+use App\Http\Middleware\EnsureUserIsEmpleado;
+use App\Models\Permission;
+use App\Models\Role;
+use App\Models\User;
+use App\Services\Libreria\DteHistoryService;
+use App\Services\Libreria\DtePrintService;
+use App\Services\Libreria\SaleTicketService;
+use Database\Seeders\DteHistoryControlSeeder;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Laravel\WorkOS\Http\Middleware\ValidateSessionWithWorkOS;
+use Livewire\Livewire;
+use Tests\TestCase;
+
+require_once __DIR__.'/../Fixtures/AccessDatabase.php';
+
+uses(TestCase::class);
+
+beforeEach(function () {
+    $sqlite = ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => false];
+    config(['database.default' => 'sqlite', 'database.connections.sqlite' => $sqlite, 'database.connections.dtesantacecilia' => $sqlite,
+        'services.factec.environment' => '01', 'libreria.dte_history_cache_store' => 'array',
+        'puntoventa' => ['127.0.0.1' => 'P001', '10.0.0.2' => 'P002']]);
+    foreach (['sqlite', 'dtesantacecilia'] as $connection) {
+        DB::purge($connection);
+    }
+    Cache::store('array')->flush();
+    $this->withoutVite();
+    $this->withoutMiddleware([ValidateSessionWithWorkOS::class, EnsureUserIsEmpleado::class]);
+    $this->travelTo(now('America/El_Salvador')->setDate(2026, 12, 9)->setTime(10, 0));
+    Http::preventStrayRequests();
+});
+
+afterEach(function () {
+    Http::assertNothingSent();
+});
+
+function prepareDteHistory(TestCase $test, array $roles = ['libreria']): User
+{
+    DB::statement("ATTACH DATABASE ':memory:' AS libreria");
+    (require database_path('migrations/0001_01_01_000000_create_users_table.php'))->up();
+    (require database_path('migrations/2026_12_02_135558_create_report_settings_table.php'))->up();
+    $remote = DB::connection('dtesantacecilia');
+    $remote->statement("ATTACH DATABASE ':memory:' AS public");
+    $remote->getPdo()->sqliteCreateFunction('regexp', fn ($pattern, $value): int => preg_match('~'.$pattern.'~D', (string) $value));
+    $remote->getPdo()->sqliteCreateFunction('normalize_search', fn ($value): string => strtr(mb_strtoupper((string) $value), ['Á' => 'A', 'É' => 'E', 'Í' => 'I', 'Ó' => 'O', 'Ú' => 'U', 'Ü' => 'U', 'Ñ' => 'N']));
+    $remote->statement('CREATE TABLE public.dte_json (id INTEGER PRIMARY KEY AUTOINCREMENT, dte_id TEXT, resultado TEXT, respuesta2 TEXT, respuesta_hacienda TEXT, procesado BOOLEAN, invalidado BOOLEAN, error TEXT)');
+    foreach (['CAT-012' => [['05', 'La Libertad']], 'CAT-014' => [['59', 'Unidad']], 'CAT-022' => [['13', 'DUI'], ['36', 'NIT']]] as $table => $values) {
+        $remote->statement('CREATE TABLE public."'.$table.'" (codigo TEXT, valores TEXT)');
+        foreach ($values as [$code, $name]) {
+            $remote->table('public.'.$table)->insert(['codigo' => $code, 'valores' => $name]);
+        }
+    }
+    $remote->statement('CREATE TABLE public."CAT-013" (codigo TEXT, valores TEXT, departamento TEXT)');
+    $remote->table('public.CAT-013')->insert(['codigo' => '11', 'valores' => 'Municipio de prueba', 'departamento' => '05']);
+    $user = User::factory()->create();
+    grantTestRoles($user, $roles);
+    $test->seed(DteHistoryControlSeeder::class);
+    $test->actingAs($user);
+
+    return $user;
+}
+
+function dteHistoryDocument(array $options = []): array
+{
+    $type = $options['type'] ?? '01';
+    $number = $options['number'] ?? 'DTE-'.$type.'-S004'.($options['register'] ?? 'P001').'-'.str_pad((string) (DB::connection('dtesantacecilia')->table('public.dte_json')->count() + 1), 15, '0', STR_PAD_LEFT);
+    $taxed = $type === '03' ? 10 : 11.30;
+
+    return [
+        'identificacion' => ['version' => $type === '03' ? 4 : 1, 'ambiente' => $options['environment'] ?? '01', 'tipoDte' => $type,
+            'numeroControl' => $number, 'codigoGeneracion' => $options['uuid'] ?? Str::upper((string) Str::uuid()),
+            'fecEmi' => $options['date'] ?? '2026-12-09', 'horEmi' => '08:24:58', 'tipoModelo' => 1, 'tipoOperacion' => 1],
+        'emisor' => ['nombre' => 'Asociación de prueba', 'nombreComercial' => 'Colegio de prueba', 'nit' => '06140000000000', 'nrc' => '1234567',
+            'descActividad' => 'Enseñanza de prueba', 'direccion' => ['departamento' => '05', 'municipio' => '11', 'complemento' => 'Calle de prueba'],
+            'telefono' => '22223333', 'correo' => 'emisor@example.test'],
+        'receptor' => ['nombre' => $options['client'] ?? 'Ana Pérez', 'tipoDocumento' => '13', 'numDocumento' => '000000000', 'nrc' => null, 'descActividad' => null,
+            'direccion' => ['departamento' => '05', 'municipio' => '11', 'complemento' => 'Dirección de prueba'], 'telefono' => '22224444', 'correo' => 'cliente@example.test'],
+        'cuerpoDocumento' => [['numItem' => 1, 'tipoItem' => 2, 'codigo' => 'P-001', 'descripcion' => 'Servicio de prueba', 'cantidad' => 1,
+            'uniMedida' => 59, 'precioUni' => $taxed, 'montoDescu' => 0, 'ventaNoSuj' => 0, 'ventaExenta' => 0, 'ventaGravada' => $taxed]],
+        'resumen' => ['totalNoSuj' => 0, 'totalExenta' => 0, 'totalGravada' => $taxed, 'subTotalVentas' => $taxed, 'totalDescu' => 0, 'subTotal' => $taxed,
+            'totalIva' => $type === '03' ? null : 1.30, 'tributos' => $type === '03' ? [['codigo' => '20', 'descripcion' => 'IVA débito fiscal', 'valor' => 1.30]] : null,
+            'ivaPerci1' => 0, 'ivaRete1' => 0, 'reteRenta' => 0, 'montoTotalOperacion' => 11.30, 'totalNoGravado' => 0, 'totalPagar' => 11.30,
+            'totalLetras' => 'ONCE DÓLARES CON TREINTA CENTAVOS', 'saldoFavor' => 0, 'condicionOperacion' => $options['operation'] ?? 1,
+            'observaciones' => $options['observation'] ?? null],
+    ];
+}
+
+function insertHistoryDte(array $options = []): int
+{
+    $doc = $options['document'] ?? dteHistoryDocument($options);
+    $id = $doc['identificacion'];
+    $mh = ['estado' => $options['responseState'] ?? 'PROCESADO', 'ambiente' => $id['ambiente'], 'codigoGeneracion' => $options['responseUuid'] ?? $id['codigoGeneracion'],
+        'selloRecibido' => ($options['responseState'] ?? '') === 'RECHAZADO' ? null : str_repeat('A', 40), 'descripcionMsg' => 'Prueba aislada'];
+    $response = ['status' => 'OK', 'body' => [...$doc, 'firma' => 'No mostrar', 'respuestaHacienda' => $mh, 'estadoProceso' => 'Proceso completado con éxito']];
+
+    return DB::connection('dtesantacecilia')->table('public.dte_json')->insertGetId([
+        'dte_id' => $options['recordUuid'] ?? $id['codigoGeneracion'], 'resultado' => json_encode($options['storedDocument'] ?? $doc),
+        'respuesta2' => ($options['pending'] ?? false) || ($options['direct'] ?? false) ? null : json_encode($response),
+        'respuesta_hacienda' => ($options['direct'] ?? false) ? json_encode($mh) : null,
+        'procesado' => ! ($options['pending'] ?? false), 'invalidado' => $options['annulled'] ?? false, 'error' => $options['error'] ?? null,
+    ]);
+}
+
+function dteHistoryFilters(array $overrides = []): array
+{
+    return [...['search' => '', 'from' => '', 'to' => '', 'status' => '', 'environment' => '01', 'register' => 'all'], ...$overrides];
+}
+
+test('DTE history is a separate authorized screen and guests cannot print fiscal documents', function () {
+    $this->get(route('libreria.dtes.index'))->assertRedirect(route('login'));
+    $this->get(route('libreria.dtes.imprimir', 1))->assertRedirect(route('login'));
+    $user = prepareDteHistory($this);
+    insertHistoryDte();
+    $this->get(route('libreria.dtes.index'))->assertOk()->assertSee('Historial de DTE')->assertSee('Ana Pérez')->assertSee('Imprimir A4');
+    $user->roles()->detach();
+    $role = Role::query()->create(['code' => 'sin-historial', 'name' => 'Sin historial']);
+    $user->roles()->attach($role);
+    $this->get(route('libreria.dtes.index'))->assertForbidden();
+});
+
+test('Libreria sees all operators of its IP register and cannot select or print another register', function () {
+    $user = prepareDteHistory($this);
+    $own = insertHistoryDte(['register' => 'P001']);
+    $foreign = insertHistoryDte(['register' => 'P002']);
+    insertHistoryDte(['register' => 'P004']);
+    $user->setAttribute('puntoventa', 'P002');
+    $rows = app(DteHistoryService::class)->search($user, dteHistoryFilters(['register' => 'P002']));
+    expect($rows->pluck('id')->all())->toBe([$own]);
+    $this->get(route('libreria.dtes.imprimir', $foreign))->assertNotFound();
+    $this->get(route('libreria.dtes.imprimir', $own))->assertOk()->assertHeader('Content-Type', 'application/pdf');
+});
+
+test('admin contador and combined roles can query P004 and all fiscal history without local sales or sessions', function (array $roles) {
+    $user = prepareDteHistory($this, $roles);
+    $id = insertHistoryDte(['register' => 'P004', 'date' => '2021-03-02']);
+    insertHistoryDte(['register' => 'P002']);
+    $history = app(DteHistoryService::class);
+    expect($history->search($user, dteHistoryFilters())->total())->toBe(2);
+    expect($history->search($user, dteHistoryFilters(['register' => 'P004']))->pluck('id')->all())->toBe([$id]);
+    expect($history->printing($user, $id)['date'])->toBe('2021-03-02');
+    expect(DB::getSchemaBuilder()->hasTable('libreria.ventas'))->toBeFalse();
+})->with([[['admin']], [['contador']], [['libreria', 'contador']]]);
+
+test('equivalent UUID copies are collapsed before filtering with accepted fiscal responses preferred', function () {
+    $user = prepareDteHistory($this);
+    $document = dteHistoryDocument();
+    insertHistoryDte(['document' => $document, 'pending' => true]);
+    $accepted = insertHistoryDte(['document' => $document]);
+    $copy = $document;
+    $copy['identificacion']['codigoGeneracion'] = ' '.strtolower($copy['identificacion']['codigoGeneracion']).' ';
+    insertHistoryDte(['document' => $copy]);
+    $rows = app(DteHistoryService::class)->search($user, dteHistoryFilters(['status' => 'ACEPTADO']));
+    expect($rows->total())->toBe(1);
+    expect($rows->first()['id'])->toBe($accepted);
+    expect($rows->first()['uuid'])->toBe($document['identificacion']['codigoGeneracion']);
+});
+
+test('contradictory copies and responses are marked for review and cannot be printed', function () {
+    $user = prepareDteHistory($this);
+    $doc = dteHistoryDocument();
+    $id = insertHistoryDte(['document' => $doc]);
+    $doc['receptor']['nombre'] = 'Contenido contradictorio';
+    insertHistoryDte(['document' => $doc]);
+    insertHistoryDte(['responseUuid' => (string) Str::uuid()]);
+    $rows = app(DteHistoryService::class)->search($user, dteHistoryFilters());
+    expect($rows->total())->toBe(3);
+    expect($rows->pluck('state')->unique()->all())->toBe(['REVISION']);
+    $this->get(route('libreria.dtes.imprimir', $id))->assertUnprocessable()->assertSee('Requiere revisión', false);
+});
+
+test('fiscal response fields take precedence over later edits of the stored payload and current catalogs', function () {
+    $user = prepareDteHistory($this);
+    $doc = dteHistoryDocument();
+    $stored = $doc;
+    $stored['receptor']['nombre'] = 'Nombre modificado después';
+    $stored['cuerpoDocumento'][0]['precioUni'] = 999;
+    $id = insertHistoryDte(['document' => $doc, 'storedDocument' => $stored]);
+    $data = app(DteHistoryService::class)->printing($user, $id);
+    expect($data['document']['receptor']['nombre'])->toBe('Ana Pérez');
+    expect($data['document']['cuerpoDocumento'][0]['precioUni'])->toBe(11.3);
+    expect($data['seal'])->toBe(str_repeat('A', 40));
+});
+
+test('a conflicting record identity blocks a previously printable document without relying on list caches', function () {
+    $user = prepareDteHistory($this);
+    $document = dteHistoryDocument();
+    $id = insertHistoryDte(['document' => $document]);
+    $history = app(DteHistoryService::class);
+    expect($history->search($user, dteHistoryFilters())->first()['canPrint'])->toBeTrue();
+    insertHistoryDte(['recordUuid' => $document['identificacion']['codigoGeneracion']]);
+    $this->get(route('libreria.dtes.imprimir', $id))->assertUnprocessable();
+    $history->refresh($user);
+    $rows = $history->search($user, dteHistoryFilters());
+    expect($rows->total())->toBe(2);
+    expect($rows->pluck('state')->unique()->all())->toBe(['REVISION']);
+});
+
+test('pending rejected and mismatched documents remain visible without enabling printing', function () {
+    $user = prepareDteHistory($this);
+    insertHistoryDte(['pending' => true]);
+    insertHistoryDte(['responseState' => 'RECHAZADO', 'error' => 'Respuesta de prueba']);
+    insertHistoryDte(['recordUuid' => (string) Str::uuid()]);
+    $history = app(DteHistoryService::class);
+    foreach (['PENDIENTE', 'RECHAZADO', 'REVISION'] as $state) {
+        $rows = $history->search($user, dteHistoryFilters(['status' => $state]));
+        expect($rows->total())->toBe(1);
+        expect($rows->first()['canPrint'])->toBeFalse();
+        $this->get(route('libreria.dtes.imprimir', $rows->first()['id']))->assertUnprocessable();
+    }
+});
+
+test('a fresh print request immediately respects an invalidation even when the list has cached exceptions', function () {
+    $user = prepareDteHistory($this);
+    $id = insertHistoryDte(['direct' => true]);
+    expect(app(DteHistoryService::class)->search($user, dteHistoryFilters())->first()['state'])->toBe('ACEPTADO');
+    DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->update(['invalidado' => true]);
+    expect(app(DteHistoryService::class)->printing($user, $id)['state'])->toBe('ANULADO');
+});
+
+test('search dates environments supported types and pagination are applied on the server', function () {
+    $user = prepareDteHistory($this);
+    foreach (range(1, 27) as $number) {
+        insertHistoryDte(['client' => 'Cliente '.str_pad((string) $number, 2, '0', STR_PAD_LEFT)]);
+    }
+    $old = insertHistoryDte(['date' => '2020-05-03', 'client' => 'José Núñez']);
+    insertHistoryDte(['type' => '14']);
+    insertHistoryDte(['environment' => '00']);
+    $history = app(DteHistoryService::class);
+    $first = $history->search($user, dteHistoryFilters());
+    expect($first->total())->toBe(28);
+    expect($first->count())->toBe(25);
+    expect($history->search($user, dteHistoryFilters(), 2)->count())->toBe(3);
+    expect($history->search($user, dteHistoryFilters(['search' => 'JOSE NUNEZ']))->pluck('id')->all())->toBe([$old]);
+    expect($history->search($user, dteHistoryFilters(['from' => '2026-12-01', 'to' => '2026-12-09']))->total())->toBe(27);
+    expect($history->search($user, dteHistoryFilters(['environment' => '00']))->total())->toBe(1);
+    expect($history->search($user, dteHistoryFilters(['search' => "' OR 1=1 --"]))->total())->toBe(0);
+    expect($history->search($user, dteHistoryFilters(['to' => '2021-01-01']))->total())->toBe(1);
+});
+
+test('Livewire updates recheck permissions and the current IP instead of trusting hydrated register values', function () {
+    $user = prepareDteHistory($this);
+    insertHistoryDte(['client' => 'Caja propia', 'register' => 'P001']);
+    insertHistoryDte(['client' => 'Caja ajena', 'register' => 'P002']);
+    $component = Livewire::test('pages::libreria.dtes')->assertSee('Caja propia')->assertDontSee('Caja ajena');
+    $component->set('register', 'P002')->call('applyFilters')->assertSee('Caja propia')->assertDontSee('Caja ajena');
+    config(['puntoventa' => ['127.0.0.1' => 'P002']]);
+    $component->call('refresh')->assertSee('Caja ajena')->assertDontSee('Caja propia');
+    Role::query()->where('code', 'libreria')->sole()->permissions()->detach(Permission::query()->where('code', 'libreria.dtes.ver')->value('id'));
+    $component->call('refresh')->assertForbidden();
+});
+
+test('the module seeder grants initial permissions once and never restores revoked access', function () {
+    prepareDteHistory($this);
+    $role = Role::query()->where('code', 'libreria')->sole();
+    $permission = Permission::query()->where('code', 'libreria.dtes.imprimir')->value('id');
+    $role->permissions()->detach($permission);
+    $this->seed(DteHistoryControlSeeder::class);
+    expect($role->permissions()->where('code', 'libreria.dtes.imprimir')->exists())->toBeFalse();
+    $id = insertHistoryDte();
+    $this->get(route('libreria.dtes.imprimir', $id))->assertForbidden();
+    $this->get(route('libreria.dtes.index'))->assertOk()->assertSee('Sin permiso');
+});
+
+test('invalid JSON is diagnosed safely and an unavailable source is never shown as an empty successful query', function () {
+    $user = prepareDteHistory($this, ['admin']);
+    DB::connection('dtesantacecilia')->table('public.dte_json')->insert(['dte_id' => 'unparseable', 'resultado' => '{broken', 'respuesta2' => null, 'invalidado' => false]);
+    $rows = app(DteHistoryService::class)->search($user, dteHistoryFilters());
+    expect($rows->total())->toBe(1);
+    expect($rows->first()['state'])->toBe('REVISION');
+    config(['database.connections.dtesantacecilia.database' => '/unavailable-dte-history-test.sqlite']);
+    DB::purge('dtesantacecilia');
+    expect(fn () => app(DteHistoryService::class)->search($user, dteHistoryFilters()))->toThrow(ValidationException::class);
+});
+
+test('A4 printing preserves fiscal values QR brand images annulments and multi page content for both invoice types', function (string $type) {
+    $user = prepareDteHistory($this);
+    $doc = dteHistoryDocument(['type' => $type, 'operation' => 2, 'observation' => 'Observación fiscal de prueba']);
+    $id = insertHistoryDte(['document' => $doc, 'annulled' => true]);
+    $original = DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->first();
+    $record = app(DteHistoryService::class)->printing($user, $id);
+    $printer = app(DtePrintService::class);
+    $pdf = $printer->render($record);
+    expect($pdf)->toStartWith('%PDF-')->toContain('/Subtype /Image');
+    expect($printer->amount('11.30'))->toBe('$11.30');
+    expect($printer->amount('1.15000', 5))->toBe('$1.15000');
+    $query = [];
+    parse_str(parse_url(app(SaleTicketService::class)->consultationUrl($doc), PHP_URL_QUERY), $query);
+    expect($query)->toBe(['ambiente' => '01', 'codGen' => $doc['identificacion']['codigoGeneracion'], 'fechaEmi' => '2026-12-09']);
+    $record['document']['cuerpoDocumento'] = array_fill(0, 65, [...$doc['cuerpoDocumento'][0], 'descripcion' => str_repeat('Detalle fiscal extenso, con tildes y saltos. ', 4)]);
+    $record['document']['resumen']['observaciones'] = str_repeat("Observaciones extensas de prueba.\n", 60);
+    $long = $printer->render($record);
+    preg_match_all('~/Type\\s*/Page\\b~', $long, $pages);
+    expect(count($pages[0]))->toBeGreaterThan(1);
+    if (getenv('DTE_HISTORY_PREVIEW') === '1') {
+        File::ensureDirectoryExists(storage_path('framework/testing'));
+        File::put(storage_path('framework/testing/dte-history-'.$type.'.pdf'), $pdf);
+        File::put(storage_path('framework/testing/dte-history-'.$type.'-long.pdf'), $long);
+    }
+    expect(DB::connection('dtesantacecilia')->table('public.dte_json')->count())->toBe(1);
+    expect(DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->first())->toEqual($original);
+})->with(['01', '03']);

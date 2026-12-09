@@ -15,11 +15,12 @@
                     <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
                         {{ __('Inicio') }}
                     </flux:sidebar.item>
-                    @canany(['libreria.ventas.ver', 'libreria.cajas.ver', 'libreria.recibos.ver', 'libreria.requisiciones.ver', 'libreria.reportes.ventas', 'libreria.reportes.recibos'])
+                    @canany(['libreria.ventas.ver', 'libreria.dtes.ver', 'libreria.cajas.ver', 'libreria.recibos.ver', 'libreria.requisiciones.ver', 'libreria.reportes.ventas', 'libreria.reportes.recibos'])
                     <flux:sidebar.group heading="Librería" icon="book-open" expandable :expanded="request()->routeIs('libreria.*')">
                         @can('libreria.ventas.ver')
                             <flux:sidebar.item :href="route('libreria.venta')" :current="request()->routeIs('libreria.venta')" wire:navigate>Venta</flux:sidebar.item>
                         @endcan
+                        @can('libreria.dtes.ver')<flux:sidebar.item :href="route('libreria.dtes.index')" :current="request()->routeIs('libreria.dtes.*')" wire:navigate>Historial de DTE</flux:sidebar.item>@endcan
                         @can('libreria.cajas.ver')
                             <flux:sidebar.item :href="route('libreria.cajas.index')" :current="request()->routeIs('libreria.cajas.*', 'libreria.arqueos.*')" wire:navigate>Caja y arqueos</flux:sidebar.item>
                         @endcan

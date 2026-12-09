@@ -55,4 +55,8 @@ foreach (['ver' => 'Consultar requisiciones de la caja', 'ver_todas' => 'Consult
     $catalog['libreria.requisiciones.'.$action] = $description;
 }
 
+foreach (['ver' => 'Consultar el historial fiscal de DTE de la caja', 'ver_todos' => 'Consultar DTE de todas las cajas', 'imprimir' => 'Imprimir representaciones fiscales A4'] as $action => $description) {
+    $catalog['libreria.dtes.'.$action] = $description;
+}
+
 return ['catalog' => $catalog];
