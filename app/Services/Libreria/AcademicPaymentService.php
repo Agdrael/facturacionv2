@@ -102,6 +102,8 @@ class AcademicPaymentService
         DB::transaction(function () use ($journal): void {
             DB::table('libreria.venta_dtes')->where('id', $journal->id)->update(['pagos_aplicados_at' => now(), 'transmision_error' => null, 'updated_at' => now()]);
             DB::table('libreria.ventas')->where('id', $journal->venta_id)->update(['estado' => 'FACTURADO', 'updated_at' => now()]);
+            DB::table('libreria.venta_cuotas')->where('venta_id', $journal->venta_id)->where('abono_cuota', true)
+                ->update(['reserva_activa' => null, 'liberada_at' => now()]);
         });
     }
 

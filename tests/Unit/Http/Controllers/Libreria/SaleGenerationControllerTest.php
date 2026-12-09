@@ -7,12 +7,40 @@ use App\Services\Libreria\SaleTicketService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 require_once __DIR__.'/../../../../Fixtures/DteDatabase.php';
 
 uses(TestCase::class);
+
+function preparePartialEnrollment(TestCase $test, int $month = 1): void
+{
+    prepareDteGeneration($test);
+    prepareAcademicGeneration();
+    config(['services.factec.environment' => '01']);
+    DB::connection('plataforma')->table('saldo_pagos')->where('id_saldo', 101)->update([
+        'mes' => $month, 'cuota_bienhechor' => 30, 'pago_bienhechor' => 0, 'saldo_bienhechor' => 30,
+    ]);
+    foreach (['normal', 'beca', 'bienhechor'] as $funding) {
+        $mapping = ['grado_id' => 2, 'especialidad' => '', 'financiamiento' => $funding, 'concepto' => $month === 1 ? 'matricula' : 'colegiatura'];
+        if (! DB::table('libreria.servicios_academicos')->where($mapping)->exists()) {
+            DB::table('libreria.servicios_academicos')->insert([...$mapping, 'producto_id' => 2]);
+        }
+    }
+}
+
+function partialEnrollmentInput(string $funding = 'normal', string $amount = '10.01'): array
+{
+    $input = dteSalePayload();
+    $input['items'] = [['productId' => 2, 'quantity' => '1', 'tuition' => ['studentId' => '101', 'balanceId' => '101',
+        'fundingType' => $funding, 'responsibleType' => $funding === 'normal' ? 'clientes_varios' : $funding, 'schoolYear' => 2025, 'amount' => $amount]]];
+    $input['total'] = $amount;
+    $input['payments'] = [['method' => '01', 'amount' => $amount]];
+
+    return $input;
+}
 
 beforeEach(function () {
     config(['database.default' => 'sqlite', 'database.connections.sqlite' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => false],
@@ -24,6 +52,149 @@ beforeEach(function () {
     $this->withoutVite();
     $this->travelTo(now('America/El_Salvador')->setDate(2026, 11, 11)->setTime(10, 30));
 });
+
+test('academic installments bill only their amount and allow another payment only after confirmed application', function (string $funding, bool $receipts, int $month) {
+    preparePartialEnrollment($this, $month);
+    if ($receipts) {
+        config(['receipts.enabled' => true]);
+        $platform = DB::connection('plataforma');
+        $platform->statement("ATTACH DATABASE ':memory:' AS public");
+        $platform->statement('CREATE TABLE public.cxc (student_id TEXT, syear INTEGER, item_pago TEXT, monto NUMERIC, facturado BOOLEAN)');
+    }
+    [$paidColumn, $remainingColumn, $original, $remaining] = match ($funding) {
+        'beca' => ['pago_beca', 'saldo_beca', '25.00', '14.99'],
+        'bienhechor' => ['pago_bienhechor', 'saldo_bienhechor', '30.00', '19.99'],
+        default => ['pago', 'saldo', '50.00', '39.99'],
+    };
+    $input = partialEnrollmentInput($funding);
+    $this->postJson(route('libreria.ventas.quote'), $input)->assertOk()->assertJsonPath('total', '10.01');
+    $response = $this->postJson(route('libreria.ventas.store'), $input)->assertCreated();
+    $firstId = $response->json('id');
+    $this->assertDatabaseHas('libreria.venta_cuotas', ['monto' => '10.01', 'abono_cuota' => true, 'reserva_activa' => true, 'mes' => $month]);
+    $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 101, $remainingColumn => $original, $paidColumn => 0], 'plataforma');
+    $this->postJson(route('libreria.ventas.store'), $input)->assertCreated()->assertJsonPath('id', $firstId);
+    $next = $input;
+    $next['requestKey'] = (string) Str::uuid();
+    $this->postJson(route('libreria.ventas.store'), $next)->assertUnprocessable()->assertJsonValidationErrors('items.0');
+
+    DB::table('libreria.venta_dtes')->where('id', $firstId)->update(['transmision_estado' => 'ACEPTADO', 'sello_recepcion' => 'SEAL']);
+    $first = DB::table('libreria.venta_dtes')->where('id', $firstId)->sole();
+    $payments = app(AcademicPaymentService::class);
+    $payments->apply($first);
+    $payments->apply($first);
+    $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 101, $remainingColumn => $remaining, $paidColumn => '10.01'], 'plataforma');
+    $this->assertDatabaseHas('libreria.venta_cuotas', ['venta_id' => $first->venta_id, 'reserva_activa' => null]);
+    $document = json_decode($first->documento, true);
+    expect($document['resumen']['totalPagar'])->toBe(10.01);
+    expect($document['resumen']['condicionOperacion'])->toBe(1);
+    expect($document['cuerpoDocumento'][0]['precioUni'])->toBe(10.01);
+    DB::table('libreria.venta_dtes')->where('id', $firstId)->update(['pagos_aplicados_at' => null]);
+    $payments->apply($first);
+    $this->assertDatabaseCount('detalle_pagos', 1, 'plataforma');
+
+    $next['items'][0]['tuition']['amount'] = $original;
+    $this->postJson(route('libreria.ventas.quote'), $next)->assertUnprocessable()->assertJsonValidationErrors('items.0');
+    $next['items'][0]['tuition']['amount'] = $remaining;
+    $next['total'] = $remaining;
+    $next['payments'][0]['amount'] = $remaining;
+    $secondId = $this->postJson(route('libreria.ventas.store'), $next)->assertCreated()->json('id');
+    DB::table('libreria.venta_dtes')->where('id', $secondId)->update(['transmision_estado' => 'ACEPTADO', 'sello_recepcion' => 'SEAL-2']);
+    $payments->apply(DB::table('libreria.venta_dtes')->where('id', $secondId)->sole());
+    $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 101, $remainingColumn => 0, $paidColumn => $original], 'plataforma');
+    $this->assertDatabaseCount('detalle_pagos', 2, 'plataforma');
+    $this->assertDatabaseCount('libreria.ventas', 2);
+    $this->postJson(route('libreria.ventas.quote'), $input)->assertUnprocessable()->assertJsonValidationErrors('items.0');
+    $payments->reverse($first);
+    $payments->reverse($first);
+    $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 101, $remainingColumn => '10.01', $paidColumn => $remaining], 'plataforma');
+    if ($funding !== 'normal') {
+        $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 101, 'saldo' => 50, 'pago' => 0], 'plataforma');
+    }
+    Http::assertNothingSent();
+})->with([['normal', false, 1], ['normal', true, 11], ['beca', false, 2], ['bienhechor', false, 11]]);
+
+test('academic installments validate amount precision limits and payment for every fee', function () {
+    preparePartialEnrollment($this);
+    $this->view('libreria.partials.venta-colegiaturas', ['saleCatalogs' => ['schoolYear' => 2025, 'schoolYears' => [2025, 2026]]])
+        ->assertSee('Pago de hoy')->assertSee('Total a facturar')->assertSee('Completar');
+    $input = partialEnrollmentInput();
+    foreach (['0', '-1', '1.001'] as $invalid) {
+        $input['items'][0]['tuition']['amount'] = $invalid;
+        $this->postJson(route('libreria.ventas.quote'), $input)->assertUnprocessable()->assertJsonValidationErrors('items.0.tuition.amount');
+    }
+    $input['items'][0]['tuition']['amount'] = '50.01';
+    $this->postJson(route('libreria.ventas.quote'), $input)->assertUnprocessable()->assertJsonValidationErrors('items.0');
+    $input['items'][0]['tuition']['amount'] = '10.01';
+    $input['operation'] = '2';
+    $this->postJson(route('libreria.ventas.quote'), $input)->assertUnprocessable()->assertJsonValidationErrors('items.0');
+    $input['operation'] = '1';
+    $input['payments'][0]['amount'] = '10';
+    $this->postJson(route('libreria.ventas.store'), $input)->assertUnprocessable()->assertJsonValidationErrors('payments');
+    DB::connection('plataforma')->table('saldo_pagos')->where('id_saldo', 101)->update(['mes' => 11]);
+    $this->postJson(route('libreria.ventas.quote'), $input)->assertOk()->assertJsonPath('total', '10.01');
+    unset($input['items'][0]['tuition']['amount']);
+    $this->postJson(route('libreria.ventas.quote'), $input)->assertOk()->assertJsonPath('total', '50.00');
+    $this->assertDatabaseCount('libreria.ventas', 0);
+    Http::assertNothingSent();
+});
+
+test('academic installment migrations preserve enrollment markers and cannot remove their audit data', function () {
+    prepareDteGeneration($this);
+    DB::statement('ALTER TABLE libreria.venta_cuotas DROP COLUMN abono_cuota');
+    DB::table('libreria.venta_cuotas')->insert(['venta_id' => 1, 'saldo_id' => 101, 'mes' => 1, 'monto' => 50]);
+    $migration = require database_path('migrations/2026_12_09_132954_add_partial_enrollment_payment_to_venta_cuotas.php');
+    $migration->up();
+    $this->assertDatabaseHas('libreria.venta_cuotas', ['saldo_id' => 101, 'monto' => 50, 'abono_matricula' => false]);
+    DB::table('libreria.venta_cuotas')->insert(['venta_id' => 2, 'saldo_id' => 102, 'mes' => 1, 'monto' => '10.01', 'abono_matricula' => true]);
+    $generalize = require database_path('migrations/2026_12_09_135058_generalize_partial_payments_on_venta_cuotas.php');
+    $generalize->up();
+    $this->assertDatabaseHas('libreria.venta_cuotas', ['saldo_id' => 101, 'abono_cuota' => false]);
+    $this->assertDatabaseHas('libreria.venta_cuotas', ['saldo_id' => 102, 'monto' => '10.01', 'abono_cuota' => true]);
+    $generalize->down();
+    expect(fn () => $migration->down())->toThrow(RuntimeException::class, 'abonos de matrícula');
+    $this->assertDatabaseCount('libreria.venta_cuotas', 2);
+});
+
+test('admission application invoices retain VAT within the selected balance and apply the gross payment once', function (string $type) {
+    prepareDteGeneration($this);
+    prepareAcademicGeneration();
+    config(['services.factec.environment' => '01']);
+    DB::table('public.catalogo_contabilidad')->insert(['cuenta' => '510802010105']);
+    DB::table('public.productos')->where('id_producto', 2)->update(['codigo' => '2748', 'descrip' => 'Solicitud Nvo. ingreso 2026',
+        'grupo' => null, 'iva2' => 'A', 'p_venta' => '8.84955', 'c_ing' => '510802010105']);
+    $platform = DB::connection('plataforma');
+    $platform->table('academico.matriculas')->where('student_id', 101)->delete();
+    $platform->table('saldo_pagos')->where('id_saldo', 101)->update(['mes' => 14, 'cuota' => 20, 'pago' => 0, 'saldo' => 20]);
+    $input = partialEnrollmentInput('normal', '10.00');
+    $input['document']['type'] = $type;
+    if ($type === '03') {
+        DB::table('libreria.clientes')->insert(['id' => 2, 'nombre' => 'Receptor de prueba']);
+        $input['client'] = ['id' => 2, 'name' => 'Receptor de prueba', 'documentType' => '36', 'document' => '06140000000000',
+            'nrc' => '1234567', 'activity' => '12345', 'department' => '05', 'municipality' => '01', 'district' => '96', 'address' => 'Dirección de prueba'];
+    }
+    $this->postJson(route('libreria.ventas.quote'), $input)->assertOk()->assertJsonPath('total', '10.00');
+    $response = $this->postJson(route('libreria.ventas.store'), $input)->assertCreated();
+    DB::table('libreria.venta_dtes')->where('id', $response->json('id'))->update(['transmision_estado' => 'ACEPTADO', 'sello_recepcion' => 'TEST-SEAL']);
+    $journal = DB::table('libreria.venta_dtes')->where('id', $response->json('id'))->sole();
+    $document = json_decode($journal->documento, true);
+    expect($document['resumen']['totalPagar'])->toBe(10.0);
+    expect($type === '01' ? $document['resumen']['totalIva'] : $document['resumen']['tributos'][0]['valor'])->toBe(1.15);
+    expect($document['cuerpoDocumento'][0]['descripcion'])->toContain('Solicitud de nuevo ingreso');
+    expect($document['cuerpoDocumento'][0]['ventaExenta'])->toBe(0);
+    expect($document['cuerpoDocumento'][0]['precioUni'])->toBe($type === '01' ? 10.0 : 8.84955752);
+    $this->assertDatabaseHas('libreria.venta_cuotas', ['mes' => 14, 'monto' => 10, 'abono_cuota' => true]);
+    $this->assertDatabaseHas('libreria.venta_detalles', ['venta_id' => $journal->venta_id, 'cuenta_abono' => '510802010105', 'origen' => 'COLEGIATURA']);
+    $payments = app(AcademicPaymentService::class);
+    $payments->apply($journal);
+    $payments->apply($journal);
+    $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 101, 'cuota' => 20, 'pago' => 10, 'saldo' => 10], 'plataforma');
+    $this->assertDatabaseHas('detalle_pagos', ['mes_pagado' => 14, 'monto' => 10], 'plataforma');
+    $this->assertDatabaseCount('detalle_pagos', 1, 'plataforma');
+    $payments->reverse($journal);
+    $payments->reverse($journal);
+    $this->assertDatabaseHas('saldo_pagos', ['id_saldo' => 101, 'pago' => 0, 'saldo' => 20], 'plataforma');
+    Http::assertNothingSent();
+})->with(['01', '03']);
 
 test('guests cannot generate download or retry a DTE', function () {
     $this->postJson(route('libreria.ventas.store'), dteSalePayload())->assertUnauthorized();

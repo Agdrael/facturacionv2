@@ -43,9 +43,22 @@ class TuitionProductService
             ->where('servicio.financiamiento', $funding)
             ->get(['servicio.concepto', 'producto.id_producto', 'producto.codigo', 'producto.descrip', 'producto.grupo',
                 'producto.tipo_prod', 'producto.tipo_prec', 'producto.iva2', 'producto.c_ing', 'producto.unidad']);
+        $result = [];
+        $admissionCode = config('libreria.academic_services.solicitud_nuevo_ingreso.product_code');
+        if (filled($admissionCode)) {
+            $rows = $rows->reject(fn ($row): bool => $row->concepto === 'servicio_14')->values();
+            $admissionProducts = DB::table('public.productos')->where('codigo', $admissionCode)
+                ->get(['id_producto', 'codigo', 'descrip', 'grupo', 'tipo_prod', 'tipo_prec', 'iva2', 'c_ing', 'unidad']);
+            if ($admissionProducts->isEmpty()) {
+                $result['servicio_14'] = ['product' => null, 'error' => 'No existe el producto configurado para solicitud de nuevo ingreso ('.$admissionCode.').'];
+            }
+            foreach ($admissionProducts as $product) {
+                $product->concepto = 'servicio_14';
+                $rows->push($product);
+            }
+        }
         $accounts = Cuenta::query()->whereIn('cuenta', $rows->pluck('c_ing')->filter()->all())->get(['cuenta'])
             ->map(fn (Cuenta $account): string => (string) $account->getAttribute('cuenta'))->all();
-        $result = [];
         foreach ($rows->groupBy('concepto') as $concept => $matches) {
             if ($matches->unique('id_producto')->count() !== 1) {
                 $result[(string) $concept] = ['product' => null, 'error' => 'Existen productos distintos configurados para el mismo grado académico, especialidad y responsable. Revisa sus asignaciones antes de facturar.'];
@@ -53,10 +66,13 @@ class TuitionProductService
                 continue;
             }
             $row = $matches->first();
+            $admission = $concept === 'servicio_14';
             $error = match (true) {
                 $row->id_producto === null => 'El producto configurado ya no está disponible.',
-                $row->grupo !== OrigenVenta::COLEGIATURA->value || $row->tipo_prod !== 'S' => 'El producto configurado debe ser un servicio de colegiatura.',
-                $row->tipo_prec !== 'F' || $row->iva2 !== 'E' => 'El producto configurado debe ser exento y de precio fijo.',
+                (! $admission && $row->grupo !== OrigenVenta::COLEGIATURA->value) || $row->tipo_prod !== 'S' => $admission
+                    ? 'La solicitud de nuevo ingreso debe estar configurada como servicio.' : 'El producto configurado debe ser un servicio de colegiatura.',
+                $row->tipo_prec !== 'F' || ! in_array($row->iva2, $admission ? ['A', 'E'] : ['E'], true) => $admission
+                    ? 'La solicitud de nuevo ingreso debe tener precio fijo y un impuesto válido.' : 'El producto configurado debe ser exento y de precio fijo.',
                 trim((string) $row->c_ing) === '' || ! in_array((string) $row->c_ing, $accounts, true) => 'El producto no tiene una cuenta de ingreso válida.',
                 default => null,
             };
@@ -64,7 +80,7 @@ class TuitionProductService
                 'error' => $error,
                 'product' => $error === null ? [
                     'id' => (int) $row->id_producto, 'code' => (string) $row->codigo, 'name' => (string) $row->descrip,
-                    'origin' => (string) $row->grupo, 'incomeAccount' => (string) $row->c_ing,
+                    'origin' => (string) ($row->grupo ?: OrigenVenta::COLEGIATURA->value), 'incomeAccount' => (string) $row->c_ing,
                     'priceType' => (string) $row->tipo_prec, 'taxType' => (string) $row->iva2, 'unit' => (string) $row->unidad,
                 ] : null,
             ];

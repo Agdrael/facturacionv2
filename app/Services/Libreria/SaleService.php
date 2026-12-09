@@ -95,6 +95,7 @@ class SaleService
             }
             $data = $this->registrations->prepareSale($data, $user, true);
             $data = $this->cfp->prepareSale($data, $user, true);
+            $this->lockAcademicFees($data);
 
             return $this->inventory->withLockedStock($this->stockItems($data), function (array $allocations) use ($data, $user, $hash, $sessionId, $requisition, $internalData, $snapshots): int {
                 $calculation = $this->calculator->calculate($data, $requisition);
@@ -158,7 +159,8 @@ class SaleService
                     if ($line['tuition'] !== null) {
                         $fee = $line['tuition'];
                         DB::table('libreria.venta_cuotas')->insert(['venta_id' => $saleId, 'saldo_id' => $fee['balanceId'], 'financiamiento' => $fee['fundingType'],
-                            'carnet_estudiante' => $fee['studentId'], 'anio' => $fee['schoolYear'], 'mes' => $fee['month'], 'monto' => $line['netAmount'], 'ambiente' => $document['identificacion']['ambiente']]);
+                            'carnet_estudiante' => $fee['studentId'], 'anio' => $fee['schoolYear'], 'mes' => $fee['month'], 'monto' => $fee['paymentAmount'], 'ambiente' => $document['identificacion']['ambiente'],
+                            'abono_cuota' => $fee['partialPayment']]);
                     }
                 }
                 if ($requisition || ! empty($data['cfpRequestId'])) {
@@ -182,6 +184,26 @@ class SaleService
                 return $journalId;
             });
         }, 3);
+    }
+
+    /** @param array<string, mixed> $data */
+    private function lockAcademicFees(array $data): void
+    {
+        if (DB::connection()->getDriverName() !== 'pgsql') {
+            return;
+        }
+        $keys = [];
+        foreach ($data['items'] as $item) {
+            if (isset($item['tuition'])) {
+                $fee = $item['tuition'];
+                $keys[] = implode(':', [$fee['balanceId'], $fee['fundingType'], $fee['schoolYear'] ?? app(TuitionService::class)->schoolYear(), config('services.factec.environment', '00')]);
+            }
+        }
+        $keys = array_unique($keys);
+        sort($keys, SORT_STRING);
+        foreach ($keys as $key) {
+            DB::select("SELECT pg_advisory_xact_lock(hashtext('libreria.cuota'), hashtext(?))", [$key]);
+        }
     }
 
     /** @param array<string, mixed> $data

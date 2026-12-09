@@ -24,6 +24,7 @@ export function createGenerationState() {
                     ...(item.cfpRequestLineId ? { cfpRequestLineId: item.cfpRequestLineId } : {}),
                     ...(item.registrationRequestLineId ? { registrationRequestLineId: item.registrationRequestLineId } : {}),
                     tuition: item.tuition ? { ...Object.fromEntries(['studentId', 'balanceId', 'fundingType', 'responsibleType'].map(key => [key, String(item.tuition[key])])),
+                        ...(item.tuition.billingAmount == null ? {} : { amount: String(item.tuition.billingAmount) }),
                         ...(item.tuition.schoolYear == null ? {} : { schoolYear: String(item.tuition.schoolYear) }) } : null })),
             };
         },

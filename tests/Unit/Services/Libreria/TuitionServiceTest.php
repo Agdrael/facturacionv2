@@ -120,6 +120,47 @@ function authenticateTuitionUser(TestCase $test): void
     grantTestRoles(auth()->user());
 }
 
+test('admission application uses one explicit product without a grade or monthly payer assignment and leaves induction unlinked', function () {
+    $db = prepareTuitionPlatform();
+    DB::table('public.catalogo_contabilidad')->insert(['cuenta' => '510802010105']);
+    DB::table('public.productos')->insert(['id_producto' => 502, 'codigo' => '2748', 'descrip' => 'Solicitud Nvo. ingreso 2026',
+        'tipo_prod' => 'S', 'tipo_prec' => 'F', 'iva2' => 'A', 'c_ing' => '510802010105', 'unidad' => '99', 'p_venta' => '8.84955']);
+    tuitionBalance($db, ['mes' => 14, 'cuota' => 20, 'pago' => 5, 'saldo' => 15]);
+    tuitionBalance($db, ['id_saldo' => 2, 'mes' => 18, 'cuota' => 20, 'pago' => 0, 'saldo' => 20]);
+    DB::table('libreria.servicios_academicos')->insert(['producto_id' => 501, 'grado_id' => 2, 'especialidad' => 'general',
+        'financiamiento' => 'normal', 'concepto' => 'servicio_14']);
+    expect(app(TuitionService::class)->fees('1001', 'clientes_varios')['fees'][0]['product']['code'])->toBe('2748');
+    $db->table('academico.matriculas')->where('student_id', 1001)->delete();
+    authenticateTuitionUser($this);
+
+    $this->getJson(route('libreria.alumnos.cuotas', ['student' => 1001, 'responsable' => 'custom_275']))->assertOk()
+        ->assertJsonCount(1, 'fees')->assertJsonPath('fees.0.month', 14)
+        ->assertJsonPath('fees.0.name', 'Solicitud de nuevo ingreso')->assertJsonPath('fees.0.remaining', 1500)
+        ->assertJsonPath('fees.0.product.code', '2748')->assertJsonPath('fees.0.product.taxType', 'A')
+        ->assertJsonPath('fees.0.product.incomeAccount', '510802010105')->assertJsonPath('fees.0.canSelect', true)
+        ->assertJsonPath('fees.0.deferred', false);
+    $fees = app(TuitionService::class)->fees('1001', 'clientes_varios')['fees'];
+    expect($fees[1])->toMatchArray(['month' => 18, 'product' => null, 'canSelect' => false]);
+    expect(DB::table('public.productos')->where('id_producto', 502)->value('grupo'))->toBeNull();
+    $this->assertDatabaseHas('saldo_pagos', ['mes' => 14, 'saldo' => 15, 'pago' => 5], 'plataforma');
+});
+
+test('an admission product without an income account or with ambiguous codes is not silently selected', function () {
+    $db = prepareTuitionPlatform();
+    tuitionBalance($db, ['mes' => 14]);
+    DB::table('public.productos')->insert(['id_producto' => 502, 'codigo' => '2748', 'descrip' => 'Solicitud de prueba',
+        'tipo_prod' => 'S', 'tipo_prec' => 'F', 'iva2' => 'A', 'c_ing' => 'NO-ACCOUNT']);
+    $fee = app(TuitionService::class)->fees('1001', 'clientes_varios')['fees'][0];
+    expect($fee['canSelect'])->toBeFalse();
+    expect($fee['configurationError'])->toContain('cuenta de ingreso');
+    DB::table('public.catalogo_contabilidad')->insert(['cuenta' => 'NO-ACCOUNT']);
+    DB::table('public.productos')->insert(['id_producto' => 503, 'codigo' => '2748', 'descrip' => 'Producto duplicado',
+        'tipo_prod' => 'S', 'tipo_prec' => 'F', 'iva2' => 'A', 'c_ing' => 'NO-ACCOUNT']);
+    $fee = app(TuitionService::class)->fees('1001', 'clientes_varios')['fees'][0];
+    expect($fee['canSelect'])->toBeFalse();
+    expect($fee['configurationError'])->toContain('productos distintos');
+});
+
 test('tuition fees resolve the configured real product and income account while the amount comes from the students balance', function () {
     $db = prepareTuitionPlatform();
     tuitionBalance($db, ['mes' => 10]);
@@ -522,7 +563,7 @@ test('unmapped family roles do not borrow another persons contact and missing bi
         ->and($billing['email'])->toBe('')->and($billing['phone'])->toBe('');
 });
 
-test('each economic responsible only sees their assigned months', function (string $responsible, array $months) {
+test('each economic responsible sees their assigned months and the nonmonthly admission application', function (string $responsible, array $months) {
     $this->travelTo(now()->setDate(2026, 1, 15));
     $db = prepareTuitionPlatform();
     foreach ([1, 2, 3, 4, 11, 14] as $month) {
@@ -533,9 +574,9 @@ test('each economic responsible only sees their assigned months', function (stri
     $response = $this->getJson(route('libreria.alumnos.cuotas', ['student' => 1001, 'responsable' => $responsible]))->assertOk();
     expect(array_column($response->json('fees'), 'month'))->toBe($months);
 })->with([
-    'first slot' => ['custom_275', [1, 2]],
-    'second slot' => ['custom_300', [3, 4]],
-    'third slot' => ['custom_304', [11]],
+    'first slot' => ['custom_275', [1, 2, 14]],
+    'second slot' => ['custom_300', [3, 4, 14]],
+    'third slot' => ['custom_304', [11, 14]],
     'all normal payments' => ['clientes_varios', [1, 2, 3, 4, 11, 14]],
 ]);
 
@@ -564,9 +605,9 @@ test('the tuition endpoint restricts prior normal fees while scholarships and be
     expect(array_column($response->json('fees'), 'month'))->toBe($expected);
     expect($db->table('saldo_pagos')->count())->toBe(9);
 })->with([
-    'first responsible' => ['custom_275', [1, 10, 11]],
-    'second responsible' => ['custom_300', [1, 10, 11]],
-    'third responsible' => ['custom_304', [1, 10, 11]],
+    'first responsible' => ['custom_275', [1, 10, 11, 14]],
+    'second responsible' => ['custom_300', [1, 10, 11, 14]],
+    'third responsible' => ['custom_304', [1, 10, 11, 14]],
     'clientes varios' => ['clientes_varios', [1, 10, 11, 14, 15, 17, 18]],
     'scholarship exemption' => ['beca', [1, 2, 9, 10, 11, 14, 15, 17, 18]],
     'benefactor exemption' => ['bienhechor', [1, 2, 9, 10, 11, 14, 15, 17, 18]],
@@ -635,7 +676,7 @@ test('scholarships require the scholarship flag and benefactors require a nonnul
     expect(array_column($service->fees('1001', 'beca')['fees'], 'month'))->toBe([15])
         ->and($service->fees('1001', 'bienhechor')['fees'])->toHaveCount(1)
         ->and($service->fees('1001', 'bienhechor')['fees'][0])->toMatchArray(['name' => 'Servicio 15', 'quota' => 0, 'remaining' => 0])
-        ->and($service->fees('1001', 'clientes_varios')['fees'][0]['name'])->toBe('Servicio 14');
+        ->and($service->fees('1001', 'clientes_varios')['fees'][0]['name'])->toBe('Solicitud de nuevo ingreso');
 });
 
 test('academic endpoints require authentication', function () {

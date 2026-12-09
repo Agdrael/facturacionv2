@@ -9,28 +9,21 @@
 @endphp
 
 @fragment('identity')
-<table width="100%" cellpadding="4" style="border:0.5px solid #d4d4d0;" nobr="true">
-    <tr bgcolor="#f2f2ef"><td colspan="2"><b>IDENTIFICACIÓN DEL DOCUMENTO</b></td></tr>
-    <tr>
-        <td width="52%"><span style="color:#666666;">Código de generación</span><br><b>{{ $record['uuid'] }}</b></td>
-        <td width="48%"><span style="color:#666666;">Número de control</span><br><b>{{ $record['number'] }}</b></td>
-    </tr>
-    <tr>
-        <td width="52%"><span style="color:#666666;">Sello de recepción</span><br>{{ $record['seal'] }}</td>
-        <td width="48%"><span style="color:#666666;">Fecha y hora de emisión</span><br>{{ $record['date'] }} &nbsp; {{ $record['time'] }}</td>
-    </tr>
-</table>
-<table width="100%" cellpadding="4">
-    <tr>
-        <td width="37%"><span style="color:#666666;">Modelo de facturación</span><br>{{ (int) ($id['tipoModelo'] ?? 0) === 1 ? 'Previo' : ((int) ($id['tipoModelo'] ?? 0) === 2 ? 'Diferido' : ($id['tipoModelo'] ?? '—')) }}</td>
-        <td width="37%"><span style="color:#666666;">Transmisión</span><br>{{ (int) ($id['tipoOperacion'] ?? 0) === 1 ? 'Normal' : ((int) ($id['tipoOperacion'] ?? 0) === 2 ? 'Por contingencia' : ($id['tipoOperacion'] ?? '—')) }}</td>
-        <td width="26%"><span style="color:#666666;">Condición de la operación</span><br><b>{{ $printer->operation($doc) }}</b></td>
-    </tr>
-</table>
+<table width="100%" cellpadding="2"><tr>
+    <td width="52%" valign="top"><b>Modelo de facturación:</b> {{ (int) ($id['tipoModelo'] ?? 0) === 1 ? 'Modelo facturación previo' : ((int) ($id['tipoModelo'] ?? 0) === 2 ? 'Modelo facturación diferido' : ($id['tipoModelo'] ?? '—')) }}<br>
+        <b>Tipo de transmisión:</b> {{ (int) ($id['tipoOperacion'] ?? 0) === 1 ? 'Transmisión normal' : ((int) ($id['tipoOperacion'] ?? 0) === 2 ? 'Transmisión por contingencia' : ($id['tipoOperacion'] ?? '—')) }}<br>
+        <b>Condición de la operación:</b> {{ $printer->operation($doc) }}</td>
+    <td width="48%" valign="top"><b>Código de generación:</b> {{ $record['uuid'] }}<br><b>Número de control:</b> {{ $record['number'] }}<br><b>Sello de recepción:</b> {{ $record['seal'] }}<br><b>Fecha y hora de generación:</b> {{ $record['date'] }} {{ $record['time'] }}</td>
+</tr></table>
 <br>
-<table width="100%" cellpadding="5" nobr="true"><tr>
-    <td width="49%" style="border:0.5px solid #d4d4d0;">
-        <table width="100%" cellpadding="4"><tr><td bgcolor="#f2f2ef"><b>EMISOR</b></td></tr></table>
+<table width="100%" cellpadding="3" cellspacing="0" nobr="true">
+    <tr>
+        <td width="48%" align="center" bgcolor="#eeeeea" style="border:0.6px solid #333;"><b>Emisor</b></td>
+        <td width="4%"></td>
+        <td width="48%" align="center" bgcolor="#eeeeea" style="border:0.6px solid #333;"><b>Receptor</b></td>
+    </tr>
+    <tr>
+    <td width="48%" valign="top" style="border:0.6px solid #333;">
         <b>Razón social:</b> {{ $emitter['nombre'] ?? '—' }}<br>
         <b>Establecimiento:</b> {{ $emitter['nombreComercial'] ?? '—' }}<br>
         <b>NIT:</b> {{ $emitter['nit'] ?? '—' }}<br>
@@ -40,9 +33,8 @@
         <b>Teléfono:</b> {{ $emitter['telefono'] ?? '—' }}<br>
         <b>Correo:</b> {{ $emitter['correo'] ?? '—' }}
     </td>
-    <td width="2%"></td>
-    <td width="49%" style="border:0.5px solid #d4d4d0;">
-        <table width="100%" cellpadding="4"><tr><td bgcolor="#f2f2ef"><b>RECEPTOR</b></td></tr></table>
+    <td width="4%"></td>
+    <td width="48%" valign="top" style="border:0.6px solid #333;">
         <b>Nombre:</b> {{ $receiver['nombre'] ?? '—' }}<br>
         <b>Tipo de documento:</b> {{ $catalogs['documents'][$receiver['tipoDocumento'] ?? ''] ?? ($receiver['tipoDocumento'] ?? (isset($receiver['nit']) ? 'NIT' : '—')) }}<br>
         <b>Número de documento:</b> {{ $receiver['numDocumento'] ?? $receiver['nit'] ?? '—' }}<br>
@@ -56,15 +48,15 @@
 @endfragment
 
 @fragment('items')
-<table width="100%" cellpadding="3" style="border:0.5px solid #d4d4d0;">
-    <thead><tr bgcolor="#292929" color="#ffffff" style="font-size:6.6pt;">
-        <th width="4%" align="center"><b>N.º</b></th><th width="10%"><b>Código</b></th><th width="28%"><b>Descripción del producto o servicio</b></th>
+<table width="100%" cellpadding="3" style="border:0.5px solid #555;">
+    <thead><tr bgcolor="#292929" color="#ffffff">
+        <th width="4%" align="center"><b>N.º</b></th><th width="12%"><b>Código de producto</b></th><th width="26%"><b>Descripción</b></th>
         <th width="5%" align="center"><b>Cant.</b></th><th width="8%" align="center"><b>U.<br>medida</b></th><th width="10%" align="right"><b>Precio unitario</b></th>
         <th width="9%" align="right"><b>Descuento</b></th><th width="8%" align="right"><b>Ventas no sujetas</b></th><th width="9%" align="right"><b>Ventas exentas</b></th><th width="9%" align="right"><b>Ventas gravadas</b></th>
     </tr></thead>
     <tbody>@foreach($doc['cuerpoDocumento'] as $line)
-        <tr nobr="true" bgcolor="{{ $loop->even ? '#f7f7f5' : '#ffffff' }}">
-            <td width="4%" align="center">{{ $line['numItem'] ?? $loop->iteration }}</td><td width="10%">{{ $line['codigo'] ?? '—' }}</td><td width="28%">{!! nl2br(e($line['descripcion'])) !!}</td>
+        <tr nobr="true">
+            <td width="4%" align="center">{{ $line['numItem'] ?? $loop->iteration }}</td><td width="12%">{{ $line['codigo'] ?? '—' }}</td><td width="26%">{!! nl2br(e($line['descripcion'])) !!}</td>
             <td width="5%" align="center">{{ $printer->quantity($line['cantidad']) }}</td><td width="8%" align="center">{{ $catalogs['units'][(string) ($line['uniMedida'] ?? '')] ?? ($line['uniMedida'] ?? '—') }}</td>
             <td width="10%" align="right">{{ $printer->amount($line['precioUni'] ?? null, 5) }}</td><td width="9%" align="right">{{ $printer->amount($line['montoDescu'] ?? null) }}</td>
             <td width="8%" align="right">{{ $printer->amount($line['ventaNoSuj'] ?? null) }}</td><td width="9%" align="right">{{ $printer->amount($line['ventaExenta'] ?? null) }}</td><td width="9%" align="right">{{ $printer->amount($line['ventaGravada'] ?? null) }}</td>
@@ -74,18 +66,17 @@
 @endfragment
 
 @fragment('summary')
-<table width="100%" cellpadding="5" nobr="true">
+<table width="100%" cellpadding="3" nobr="true">
+    <tr><td colspan="2" align="right"><b>Condición de la operación: {{ $printer->operation($doc) }}</b></td></tr>
     <tr>
-        <td width="54%"><b>IMPORTE EN LETRAS</b><br><br>{{ $summary['totalLetras'] ?? '—' }}<br><br><b>Observaciones</b><br>@if($longObservation)Continúan al final del documento.@elseif($observation !== ''){!! nl2br(e($observation)) !!}@else Sin observaciones.@endif
+        <td width="56%" style="border:0.6px solid #333;"><b>Valor en letras:</b><br>{{ $summary['totalLetras'] ?? '—' }}<br><br><b>Observaciones:</b><br>@if($longObservation)Continúan al final del documento.@else{!! nl2br(e($observation)) !!}@endif
             @if((int) ($summary['condicionOperacion'] ?? 0) === 2 && !empty($summary['pagos']))
                 <br><br><b>Condiciones de crédito registradas:</b>
                 @foreach($summary['pagos'] as $payment)<br>{{ $payment['periodo'] ?? '—' }} período(s) · Plazo {{ $payment['plazo'] ?? '—' }} · {{ $printer->amount($payment['montoPago'] ?? null) }}@endforeach
             @endif
         </td>
-        <td width="2%"></td>
-        <td width="44%" style="border:0.5px solid #d4d4d0;">
-            <table width="100%" cellpadding="3">
-                <tr bgcolor="#f2f2ef"><td colspan="2"><b>RESUMEN DE IMPORTES</b></td></tr>
+        <td width="44%" style="border:0.6px solid #333;">
+            <table width="100%" cellpadding="2">
                 @foreach([
                     'Suma total de operaciones' => $summary['subTotalVentas'] ?? null,
                     'Descuento total' => $summary['totalDescu'] ?? null,
@@ -114,10 +105,9 @@
 @endfragment
 
 @fragment('responsibles')
-<table width="100%" cellpadding="5" nobr="true"><tr>
-    <td width="49%" style="border:0.5px solid #d4d4d0;"><b>Responsable por parte del emisor</b><br>{{ $extension['nombEntrega'] ?? $emitter['nombre'] ?? '—' }}<br><b>N.º de documento:</b> {{ $extension['docuEntrega'] ?? $emitter['nit'] ?? '—' }}</td>
-    <td width="2%"></td>
-    <td width="49%" style="border:0.5px solid #d4d4d0;"><b>Responsable por parte del receptor</b><br>{{ $extension['nombRecibe'] ?? $receiver['nombre'] ?? '—' }}<br><b>N.º de documento:</b> {{ $extension['docuRecibe'] ?? $receiver['numDocumento'] ?? $receiver['nit'] ?? '—' }}</td>
+<table width="100%" cellpadding="2" cellspacing="0" nobr="true"><tr>
+    <td width="50%" valign="top" style="border:0.6px solid #333;"><b>Responsable por parte del emisor:</b><br>{{ $extension['nombEntrega'] ?? $emitter['nombre'] ?? '—' }}<br><b>N.º de documento:</b> {{ $extension['docuEntrega'] ?? $emitter['nit'] ?? '—' }}</td>
+    <td width="50%" valign="top" style="border:0.6px solid #333;"><b>Responsable por parte del receptor:</b><br>{{ $extension['nombRecibe'] ?? $receiver['nombre'] ?? '—' }}<br><b>N.º de documento:</b> {{ $extension['docuRecibe'] ?? $receiver['numDocumento'] ?? $receiver['nit'] ?? '—' }}</td>
 </tr></table>
 @endfragment
 

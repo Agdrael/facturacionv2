@@ -31,6 +31,7 @@ class SaleCalculationService
             $price = (string) $product->getAttribute('p_venta');
             $quantity = (string) $item['quantity'];
             $incomeAccount = (string) $product->getAttribute('c_ing');
+            $origin = (string) ($product->getAttribute('grupo') ?: OrigenVenta::LIBRERIA->value);
             if ($academic !== null) {
                 $year = $this->tuition->resolveSchoolYear(isset($academic['schoolYear']) ? (int) $academic['schoolYear'] : null);
                 $cacheKey = $academic['studentId'].':'.$academic['responsibleType'].':'.$year;
@@ -39,8 +40,9 @@ class SaleCalculationService
                 if ($fee === null || ! $fee['canSelect'] || $fee['remaining'] <= 0 || $fee['product']['id'] !== (int) $item['productId'] || ! BigDecimal::of($quantity)->isEqualTo(1)) {
                     throw ValidationException::withMessages(['items.'.$index => 'La cuota cambió o ya no está disponible. Vuelve a seleccionarla.']);
                 }
-                $academic = [...$academic, 'schoolYear' => $fee['schoolYear'], 'month' => $fee['month']];
+                $academic = [...$academic, 'schoolYear' => $fee['schoolYear'], 'month' => $fee['month'], 'partialPayment' => false];
                 $incomeAccount = $fee['product']['incomeAccount'];
+                $origin = $fee['product']['origin'];
                 if ($academic['fundingType'] === 'normal') {
                     $this->credits->assertAcademicNotBilled($academic['studentId'], (int) $academic['schoolYear'], (int) $academic['month'], $academic['fundingType']);
                 }
@@ -49,6 +51,21 @@ class SaleCalculationService
                     throw ValidationException::withMessages(['items.'.$index => 'Esta cuota ya está vinculada a un DTE generado.']);
                 }
                 $price = (string) BigDecimal::of((string) $fee['remaining'])->dividedBy(100, 2);
+                if (isset($academic['amount'])) {
+                    $amount = BigDecimal::of((string) $academic['amount']);
+                    if (! $amount->isGreaterThan(0) || $amount->isGreaterThan($price)) {
+                        throw ValidationException::withMessages(['items.'.$index => 'El abono debe ser mayor que cero y no superar el saldo disponible de $'.$price.'. Vuelve a consultar la cuota.']);
+                    }
+                    if ($amount->isLessThan($price) && $data['operation'] !== '1') {
+                        throw ValidationException::withMessages(['items.'.$index => 'El abono parcial se factura al contado. Selecciona contado y completa el pago del abono.']);
+                    }
+                    $price = (string) $amount->toScale(2);
+                    $academic['partialPayment'] = $data['operation'] === '1';
+                }
+                $academic['paymentAmount'] = $price;
+                if ($product->getAttribute('iva2') === 'A') {
+                    $price = (string) BigDecimal::of($price)->dividedBy('1.13', 8, RoundingMode::HalfUp);
+                }
                 $name = $fee['name'].' · Año escolar '.SchoolYear::display($academic['schoolYear']).' · Carnet '.$academic['studentId'];
             } else {
                 $error = SaleProductCatalogService::configurationError($product);
@@ -97,7 +114,7 @@ class SaleCalculationService
                 'productId' => (int) $product->getKey(), 'code' => (string) $product->getAttribute('codigo'), 'name' => $name,
                 'quantity' => $quantity, 'netPrice' => $price, 'taxable' => $taxable,
                 'productType' => (string) $product->getAttribute('tipo_prod'), 'unit' => $unit,
-                'incomeAccount' => $incomeAccount, 'origin' => ! empty($data['cfpRequestId']) ? OrigenVenta::CFP->value : (string) ($product->getAttribute('grupo') ?: OrigenVenta::LIBRERIA->value),
+                'incomeAccount' => $incomeAccount, 'origin' => ! empty($data['cfpRequestId']) ? OrigenVenta::CFP->value : $origin,
                 'discountPercent' => (string) $discount, 'netDiscount' => (string) $itemDiscount->plus($globalDiscount),
                 'itemDiscount' => (string) $itemDiscount->multipliedBy($factor)->toScale(8, RoundingMode::HalfUp),
                 'globalDiscount' => (string) $globalDiscount->multipliedBy($factor)->toScale(8, RoundingMode::HalfUp),

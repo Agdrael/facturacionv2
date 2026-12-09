@@ -21,6 +21,7 @@ class TuitionService
     private const MONTHS = [
         1 => 'Matrícula', 2 => 'Febrero', 3 => 'Marzo', 4 => 'Abril', 5 => 'Mayo', 6 => 'Junio',
         7 => 'Julio', 8 => 'Agosto', 9 => 'Septiembre', 10 => 'Octubre', 11 => 'Noviembre',
+        14 => 'Solicitud de nuevo ingreso',
     ];
 
     private const ECONOMIC_RESPONSIBLES = [
@@ -156,7 +157,8 @@ class TuitionService
         if (isset(self::ECONOMIC_RESPONSIBLES[$responsible])) {
             $field = self::ECONOMIC_RESPONSIBLES[$responsible]['payments'];
             $assignments = Estudiante::query()->whereKey($studentId)->value($field);
-            $query->whereIn('mes', $this->assignedMonths((string) $assignments));
+            $months = $this->assignedMonths((string) $assignments);
+            $query->where(fn (Builder $query) => $query->whereIn('mes', $months)->orWhere('mes', 14));
         } elseif ($funding === 'beca') {
             $query->where('becado', true);
         } elseif ($funding === 'bienhechor') {
@@ -176,7 +178,7 @@ class TuitionService
                 $month === 1 => 'matricula', $month >= 2 && $month <= 11 => 'colegiatura', default => 'servicio_'.$month
             };
             $configuration = $products[$concept] ?? ['product' => null, 'error' => 'Falta configurar un producto para este servicio, grado, especialidad y responsable económico.'];
-            if ($missingEnrollment) {
+            if ($missingEnrollment && $month !== 14) {
                 $configuration = ['product' => null, 'error' => 'No existe una matrícula académica vigente para el año escolar '.SchoolYear::display($year).'. Revisa academico.matriculas antes de facturar.'];
             }
             $deferred = $this->accounts->isDeferred($year, $month, $issuedAt);
@@ -192,7 +194,10 @@ class TuitionService
                 'id' => $funding.':'.$id,
                 'balanceId' => $id,
                 'code' => (string) ($row->getAttribute('codigo_barra') ?? ''),
-                'name' => $month === 1 ? 'Matrícula' : (isset(self::MONTHS[$month]) ? 'Colegiatura '.Str::lower(self::MONTHS[$month]) : 'Servicio '.$month),
+                'name' => match (true) {
+                    $month === 1 => 'Matrícula', $month === 14 => 'Solicitud de nuevo ingreso',
+                    isset(self::MONTHS[$month]) => 'Colegiatura '.Str::lower(self::MONTHS[$month]), default => 'Servicio '.$month,
+                },
                 'quota' => $this->cents($row->getAttribute($quota)),
                 'paid' => $this->cents($row->getAttribute($paid)),
                 'remaining' => max(0, $this->cents($row->getAttribute($balance))),

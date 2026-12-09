@@ -74,7 +74,36 @@ export function createTuitionState(options = {}) {
         },
 
         get tuitionSelectedTotal() {
-            return this.selectedTuitionFees.reduce((total, fee) => total + fee.remaining, 0);
+            return this.selectedTuitionFees.reduce((total, fee) => total + (this.validTuitionAmount(fee) ? this.tuitionFeeAmount(fee) : 0), 0);
+        },
+
+        tuitionFeeAmount(fee) {
+            if (fee.paymentAmount == null) return fee.remaining;
+            const value = String(fee.paymentAmount).trim();
+            if (!/^\d+(?:\.\d{1,2})?$/.test(value)) return NaN;
+            const [whole, fraction = ''] = value.split('.');
+            return Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+        },
+
+        validTuitionAmount(fee) {
+            const amount = this.tuitionFeeAmount(fee);
+            return Number.isSafeInteger(amount) && amount > 0 && amount <= fee.remaining;
+        },
+
+        get tuitionAmountsValid() {
+            return this.selectedTuitionFees.every(fee => this.validTuitionAmount(fee));
+        },
+
+        get tuitionSelectedRemaining() {
+            return this.selectedTuitionFees.reduce((sum, fee) => sum + fee.remaining, 0) - this.tuitionSelectedTotal;
+        },
+
+        completeTuitionAmount(fee) {
+            fee.paymentAmount = (fee.remaining / 100).toFixed(2);
+        },
+
+        formatTuitionAmount(fee) {
+            if (this.validTuitionAmount(fee)) fee.paymentAmount = (this.tuitionFeeAmount(fee) / 100).toFixed(2);
         },
 
         get allTuitionFeesSelected() {
@@ -194,7 +223,7 @@ export function createTuitionState(options = {}) {
                 if (sequence !== this.tuitionFeesSequence) return;
                 this.assertTuitionSchoolYear(data.schoolYear);
                 data.fees.forEach(fee => this.assertTuitionSchoolYear(fee.schoolYear));
-                this.tuitionFees = data.fees;
+                this.tuitionFees = data.fees.map(fee => ({ ...fee, paymentAmount: (fee.remaining / 100).toFixed(2) }));
                 if (this.tuitionConfigurationErrors.length) {
                     this.$flux.modal('sale-tuition-configuration').show();
                 }
@@ -215,6 +244,14 @@ export function createTuitionState(options = {}) {
         confirmTuitionFees(continueWithAnotherStudent = false) {
             if (this.registrationRequest || this.cfpRequest) return;
             const selected = this.selectedTuitionFees;
+            if (selected.some(fee => !this.validTuitionAmount(fee))) {
+                this.showGenerationNotice('El monto a pagar debe ser mayor que cero, tener hasta dos decimales y no superar el saldo restante de cada cuota.');
+                return;
+            }
+            if (String(this.operation) !== '1' && selected.some(fee => this.tuitionFeeAmount(fee) < fee.remaining)) {
+                this.showGenerationNotice('Selecciona contado para facturar únicamente el abono de las cuotas.');
+                return;
+            }
             if (this.tuitionChoosingStudent || !this.tuitionStudent || !this.tuitionBilling || !selected.length) {
                 return;
             }
@@ -232,7 +269,7 @@ export function createTuitionState(options = {}) {
                     code: fee.product.code,
                     name: fee.name + (fee.schoolYear ? ` · ${displaySchoolYear(fee.schoolYear)}` : ''),
                     category: 'colegiaturas',
-                    price: fee.remaining,
+                    price: this.tuitionFeeAmount(fee),
                     taxable: fee.product.taxType === 'A',
                     origin: fee.product.origin,
                     incomeAccount: fee.product.incomeAccount,
@@ -247,7 +284,8 @@ export function createTuitionState(options = {}) {
                         schoolYear: fee.schoolYear,
                         month: fee.month,
                         fundingType: fee.fundingType,
-                        amount: fee.remaining,
+                        amount: this.tuitionFeeAmount(fee),
+                        billingAmount: (this.tuitionFeeAmount(fee) / 100).toFixed(2),
                         barcode: fee.code,
                         responsibleType: this.tuitionResponsibleType,
                         responsibleLabel: this.tuitionResponsibleLabel,

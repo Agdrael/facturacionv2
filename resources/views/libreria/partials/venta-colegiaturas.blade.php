@@ -83,34 +83,61 @@
             </aside>
 
             <section class="flex min-w-0 flex-col overflow-hidden rounded-xl border border-zinc-200" aria-labelledby="sale-tuition-fees-title">
-                <div class="sale-panel-heading flex min-h-12 flex-wrap items-center justify-between gap-2 px-4 py-3"><h3 id="sale-tuition-fees-title" class="text-sm font-semibold">Cuotas asignadas</h3><span class="text-[11px] text-brand-paper/65" x-show="tuitionResponsibleType" x-text="tuitionResponsibleLabel"></span></div>
+                <div class="sale-panel-heading flex min-h-12 flex-wrap items-center justify-between gap-2 px-4 py-3"><div><h3 id="sale-tuition-fees-title" class="text-sm font-semibold">Cuotas asignadas</h3><p class="mt-1 text-[11px] text-brand-paper/65">Marca las cuotas y elige cuánto pagar de cada una.</p></div><span class="text-[11px] text-brand-paper/65" x-show="tuitionResponsibleType" x-text="tuitionResponsibleLabel"></span></div>
                 <div x-show="!tuitionResponsibleType" class="flex min-h-64 flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center"><flux:icon.clipboard-document-list class="size-8 text-zinc-400" /><p class="text-sm font-medium">Selecciona un responsable económico</p><p class="max-w-xs text-xs leading-5 text-zinc-500">Después se mostrarán las matrículas y colegiaturas asignadas al alumno.</p></div>
                 <p x-show="tuitionFeesLoading" role="status" class="px-4 py-10 text-center text-xs text-zinc-500">Cargando cuotas asignadas…</p>
                 <div x-show="tuitionFeesError" x-cloak role="alert" class="m-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800"><p x-text="tuitionFeesError"></p><flux:button size="xs" class="mt-2" x-on:click="loadTuitionFees()">Reintentar</flux:button></div>
                 <div x-show="tuitionResponsibleType && !tuitionFeesLoading && !tuitionFeesError" class="min-h-40 max-h-[40dvh] flex-1 overflow-auto">
-                    <table class="sale-tuition-table w-full text-left text-xs">
-                        <thead class="sticky top-0 z-10 bg-zinc-100 text-zinc-600"><tr><th class="px-3 py-3 font-medium">Servicio</th><th class="px-3 py-3 text-right font-medium">Cuota</th><th class="px-3 py-3 text-right font-medium">Pagado</th><th class="px-3 py-3 text-right font-medium">Restante</th><th class="px-3 py-3 text-center"><flux:checkbox x-bind:checked="allTuitionFeesSelected" x-bind:disabled="!selectableTuitionFees.length" x-on:change="toggleAllTuitionFees()" aria-label="Seleccionar todas las cuotas pendientes" /></th></tr></thead>
+                    <table class="sale-tuition-table w-full min-w-[34rem] text-left text-xs">
+                        <thead class="sticky top-0 z-10 bg-zinc-100 text-zinc-600"><tr>
+                            <th class="w-10 px-3 py-3"><flux:checkbox x-bind:checked="allTuitionFeesSelected" x-bind:disabled="!selectableTuitionFees.length" x-on:change="toggleAllTuitionFees()" aria-label="Seleccionar todas las cuotas pendientes" /></th>
+                            <th class="px-3 py-3 font-medium">Servicio</th>
+                            <th class="px-3 py-3 text-right font-medium">Pendiente</th>
+                            <th class="w-44 px-3 py-3 text-right font-medium">Pago de hoy</th>
+                        </tr></thead>
                         <tbody class="divide-y divide-zinc-200">
                             <template x-for="fee in tuitionFees" :key="fee.id">
                                 <tr :class="tuitionSelectedFeeIds.includes(fee.id) ? 'bg-brand-yellow/10' : ''">
-                                    <td class="min-w-32 px-3 py-3"><p class="font-medium" x-text="fee.name"></p><p class="mt-1 text-[10px] text-zinc-500" x-text="tuitionFeeInSale(fee) ? 'Agregada a la venta' : (fee.remaining === 0 ? 'Pagada' : (fee.product?.code || 'Sin producto configurado'))"></p><button type="button" x-show="fee.remaining > 0 && !fee.canSelect" class="mt-1 text-xs font-medium underline" x-on:click="$flux.modal('sale-tuition-configuration').show()">Ver configuración pendiente</button></td>
-                                    <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" x-text="money(fee.quota)"></td>
-                                    <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums text-zinc-500" x-text="money(fee.paid)"></td>
-                                    <td class="whitespace-nowrap px-3 py-3 text-right font-semibold tabular-nums" x-text="money(fee.remaining)"></td>
-                                    <td class="px-3 py-3"><div class="flex justify-center"><flux:checkbox x-model="tuitionSelectedFeeIds" x-bind:value="fee.id" x-bind:disabled="fee.remaining <= 0 || !fee.canSelect || !fee.product || tuitionFeeInSale(fee)" x-bind:aria-label="`Seleccionar ${fee.name}`" /></div></td>
+                                    <td class="px-3 py-3 align-top"><flux:checkbox x-model="tuitionSelectedFeeIds" x-bind:value="fee.id" x-bind:disabled="fee.remaining <= 0 || !fee.canSelect || !fee.product || tuitionFeeInSale(fee)" x-bind:aria-label="`Seleccionar ${fee.name}`" /></td>
+                                    <td class="min-w-40 px-3 py-3 align-top">
+                                        <p class="font-medium" x-text="fee.name"></p>
+                                        <p class="mt-1.5 text-[10px] text-zinc-500">Cuota <span x-text="money(fee.quota)"></span><span class="mx-1.5">·</span>Pagado <span x-text="money(fee.paid)"></span></p>
+                                        <p class="mt-1 text-[10px] text-zinc-500" x-show="tuitionFeeInSale(fee) || fee.remaining === 0" x-text="tuitionFeeInSale(fee) ? 'Agregada a la venta' : 'Pagada'"></p>
+                                        <button type="button" x-show="fee.remaining > 0 && !fee.canSelect" class="mt-1 text-xs font-medium underline" x-on:click="$flux.modal('sale-tuition-configuration').show()">Ver configuración pendiente</button>
+                                    </td>
+                                    <td class="whitespace-nowrap px-3 py-3 text-right align-top font-semibold tabular-nums" x-text="money(fee.remaining)"></td>
+                                    <td class="px-3 py-3 align-top">
+                                        <template x-if="tuitionSelectedFeeIds.includes(fee.id) && fee.remaining > 0 && fee.canSelect && !tuitionFeeInSale(fee)">
+                                            <div>
+                                                <div class="relative">
+                                                    <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-zinc-400" aria-hidden="true">$</span>
+                                                    <input type="number" min="0.01" step="0.01" :max="(fee.remaining / 100).toFixed(2)" x-bind:value="fee.paymentAmount ?? (fee.remaining / 100).toFixed(2)" x-on:input="fee.paymentAmount = $event.target.value" x-on:blur="formatTuitionAmount(fee)" :aria-invalid="!validTuitionAmount(fee)" :aria-label="`Pago de hoy de ${fee.name}`" class="w-full rounded-lg border bg-white py-2 pl-7 pr-3 text-right text-sm font-medium tabular-nums shadow-xs focus:outline-none focus:ring-2 focus:ring-brand-yellow/30" :class="validTuitionAmount(fee) ? 'border-zinc-300 focus:border-brand-yellow' : 'border-red-400'">
+                                                </div>
+                                                <div x-show="validTuitionAmount(fee)" class="mt-1.5 flex items-center justify-between gap-2 text-[10px]">
+                                                    <span class="text-zinc-500" x-text="tuitionFeeAmount(fee) === fee.remaining ? 'Saldo completo' : 'Queda '+money(fee.remaining - tuitionFeeAmount(fee))"></span>
+                                                    <button type="button" x-show="tuitionFeeAmount(fee) < fee.remaining" x-on:click="completeTuitionAmount(fee)" class="font-medium text-zinc-700 underline underline-offset-2" :aria-label="`Pagar el saldo completo de ${fee.name}`">Completar</button>
+                                                </div>
+                                                <p x-show="!validTuitionAmount(fee)" class="mt-1.5 max-w-40 text-[10px] leading-4 text-red-700">Usa un monto mayor que cero, sin superar el pendiente.</p>
+                                            </div>
+                                        </template>
+                                        <p x-show="!tuitionSelectedFeeIds.includes(fee.id) || !fee.canSelect || tuitionFeeInSale(fee) || fee.remaining <= 0" class="py-1 text-right text-[11px] text-zinc-400" x-text="tuitionFeeInSale(fee) ? 'Ya agregada' : (fee.remaining === 0 ? 'Pagada' : 'Selecciona la cuota')"></p>
+                                    </td>
                                 </tr>
                             </template>
                         </tbody>
                     </table>
                     <p x-show="!tuitionFees.length" class="px-4 py-10 text-center text-xs text-zinc-500">Este responsable no tiene servicios disponibles para facturar aquí.</p>
                 </div>
-                <div class="mt-auto flex items-center justify-between gap-3 border-t border-zinc-200 bg-zinc-50 px-4 py-3 text-xs"><span class="text-zinc-500"><span x-text="selectedTuitionFees.length"></span> cuotas seleccionadas</span><strong class="text-base tabular-nums" x-text="money(tuitionSelectedTotal)"></strong></div>
+                <div class="mt-auto flex items-end justify-between gap-4 border-t border-zinc-200 bg-zinc-50 px-4 py-4 text-xs" aria-live="polite">
+                    <div><p class="text-zinc-500"><span x-text="selectedTuitionFees.length"></span> cuotas seleccionadas</p><p x-show="selectedTuitionFees.length && tuitionAmountsValid" class="mt-1.5 text-[11px] text-zinc-500">Quedará pendiente <span class="font-medium text-zinc-700" x-text="money(tuitionSelectedRemaining)"></span></p></div>
+                    <div class="text-right"><p class="text-[10px] font-medium uppercase tracking-wide text-zinc-500">Total a facturar</p><strong class="mt-1 block text-xl tabular-nums" x-text="tuitionAmountsValid ? money(tuitionSelectedTotal) : 'Revisa el monto'"></strong></div>
+                </div>
             </section>
         </div>
 
         <footer class="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200 pt-4">
             <p class="text-[11px] text-zinc-500">Puedes combinar alumnos, becas y bienhechor. Revisa los datos del cliente antes de pagar.</p>
-            <div class="flex flex-wrap gap-2"><flux:modal.close><flux:button>Cancelar</flux:button></flux:modal.close><flux:button x-bind:disabled="tuitionChoosingStudent || !selectedTuitionFees.length" x-on:click="confirmTuitionFees(true)">Agregar y otro alumno</flux:button><flux:button variant="primary" x-bind:disabled="tuitionChoosingStudent || !selectedTuitionFees.length" x-on:click="confirmTuitionFees()">Agregar cuotas <flux:icon.arrow-right class="ms-1 size-4" /></flux:button></div>
+            <div class="flex flex-wrap gap-2"><flux:modal.close><flux:button>Cancelar</flux:button></flux:modal.close><flux:button x-bind:disabled="tuitionChoosingStudent || !selectedTuitionFees.length || !tuitionAmountsValid" x-on:click="confirmTuitionFees(true)">Agregar y otro alumno</flux:button><flux:button variant="primary" x-bind:disabled="tuitionChoosingStudent || !selectedTuitionFees.length || !tuitionAmountsValid" x-on:click="confirmTuitionFees()">Agregar cuotas <flux:icon.arrow-right class="ms-1 size-4" /></flux:button></div>
         </footer>
     </div>
 </flux:modal>

@@ -83,25 +83,27 @@ class DtePrintService
         $pdf->write2DBarcode($this->tickets->consultationUrl($doc), 'QRCODE,H', 90, 25, 28, 28,
             ['padding' => 'auto', 'fgcolor' => [0, 0, 0], 'bgcolor' => [255, 255, 255]], 'N');
         $pdf->SetXY(8, 60);
-        $pdf->SetFont('dejavusans', '', 7.3);
+        $pdf->SetFont('dejavusans', '', 6.6);
         if ($record['state'] === 'ANULADO' || $record['environment'] === '00') {
             $labels = array_filter([$record['state'] === 'ANULADO' ? 'ANULADO' : null, $record['environment'] === '00' ? 'AMBIENTE DE PRUEBAS' : null]);
             $pdf->SetTextColor(170, 25, 25);
             $pdf->SetFont('dejavusans', 'B', 9);
             $pdf->Cell(194, 5, implode(' · ', $labels), 0, 1, 'C');
             $pdf->SetTextColor(0, 0, 0);
-            $pdf->SetFont('dejavusans', '', 7.3);
+            $pdf->SetFont('dejavusans', '', 6.6);
         }
         $catalogs = $this->catalogs();
         $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('identity'), true, false, true, false, '');
-        $pdf->Ln(3);
-        $pdf->SetFont('dejavusans', '', 7);
+        $pdf->Ln(2);
+        $pdf->SetFont('dejavusans', '', 6.6);
         $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('items'), true, false, true, false, '');
-        $pdf->Ln(3);
-        $pdf->SetFont('dejavusans', '', 7.3);
-        $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('summary'), true, false, true, false, '');
-        $pdf->Ln(3);
-        $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('responsibles'), true, false, true, false, '');
+        if ($pdf->getPage() === 1 && $pdf->GetY() < 207) {
+            $pdf->SetY(207);
+        }
+        $pdf->Ln(2);
+        $pdf->SetFont('dejavusans', '', 6.6);
+        $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('summary'), false, false, true, false, '');
+        $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('responsibles'), false, false, true, false, '');
         if (mb_strlen((string) ($doc['resumen']['observaciones'] ?? '')) > 500) {
             $pdf->Ln(3);
             if ($pdf->GetY() + 22 > $pdf->getPageHeight() - $pdf->getBreakMargin()) {

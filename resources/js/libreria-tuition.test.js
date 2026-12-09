@@ -132,6 +132,63 @@ function academicProduct(funding = 'normal') {
     return { id, code: `COL-${id}`, name: 'Producto de colegiatura', incomeAccount: `${id}001`, origin: 'COLEGIATURA', taxType: 'E', priceType: 'F', unit: '99' };
 }
 
+test('all academic installments use the selected amount and keep full balances as their default', async () => {
+    const sale = prepareSale();
+    sale.operation = '1';
+    await sale.selectTuitionStudent(student());
+    sale.tuitionResponsibleType = 'custom_275';
+    await sale.loadTuitionFees();
+    const fee = sale.tuitionFees.find(fee => fee.id === 'partial');
+    fee.month = 1;
+    fee.paymentAmount = '10.01';
+    sale.tuitionSelectedFeeIds = [fee.id];
+    assert.equal(sale.tuitionSelectedTotal, 1001);
+    assert.equal(sale.tuitionSelectedRemaining, 6499);
+    assert.equal(sale.tuitionAmountsValid, true);
+    assert.equal(sale.validTuitionAmount(fee), true);
+    sale.confirmTuitionFees();
+    assert.equal(sale.items.length, 1);
+    assert.equal(sale.items[0].price, 1001);
+    assert.equal(sale.items[0].tuition.amount, 1001);
+    assert.equal(sale.generationBase().items[0].tuition.amount, '10.01');
+    assert.equal(sale.total, 1001);
+    const monthly = sale.tuitionFees.find(fee => fee.id === 'pending');
+    assert.equal(monthly.paymentAmount, '100.00');
+    monthly.paymentAmount = '1.00';
+    sale.tuitionSelectedFeeIds = [monthly.id];
+    sale.confirmTuitionFees();
+    assert.equal(sale.items[1].price, 100);
+    assert.equal(sale.generationBase().items[1].tuition.amount, '1.00');
+});
+
+test('invalid academic amounts and credit installments are rejected before adding them to the sale', async () => {
+    const sale = prepareSale();
+    await sale.selectTuitionStudent(student());
+    sale.tuitionResponsibleType = 'custom_275';
+    await sale.loadTuitionFees();
+    const fee = sale.tuitionFees.find(fee => fee.id === 'partial');
+    fee.month = 1;
+    sale.tuitionSelectedFeeIds = [fee.id];
+    for (const invalid of ['', '0', '-1', '1.001', '75.01', 'no-number']) {
+        fee.paymentAmount = invalid;
+        sale.confirmTuitionFees();
+        assert.equal(sale.items.length, 0);
+        assert.match(sale.generationNotice, /monto a pagar/);
+    }
+    fee.paymentAmount = '10.01';
+    sale.operation = '2';
+    sale.confirmTuitionFees();
+    assert.equal(sale.items.length, 0);
+    assert.match(sale.generationNotice, /contado/);
+    sale.completeTuitionAmount(fee);
+    assert.equal(fee.paymentAmount, '75.00');
+    assert.equal(sale.tuitionSelectedRemaining, 0);
+    fee.paymentAmount = '10.1';
+    sale.formatTuitionAmount(fee);
+    assert.equal(fee.paymentAmount, '10.10');
+    assert.equal(sale.tuitionSelectedRemaining, 6490);
+});
+
 test('academic sale rows keep real product identifiers account month and student while charging the remaining balance', async () => {
     const sale = prepareSale();
     await sale.selectTuitionStudent(student());
