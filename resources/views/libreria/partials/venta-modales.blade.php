@@ -99,8 +99,8 @@
     <div class="flex flex-col gap-5">
         <div class="sale-modal-heading"><p class="sale-label">Configuración de la venta</p><h2 id="sale-invoice-title" class="mt-1 text-xl font-semibold tracking-tight">Datos de factura</h2></div>
         <div class="grid gap-4 sm:grid-cols-2">
-            <flux:select label="Documento" x-model="document.type">@foreach ($saleCatalogs['documents'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select>
-            <flux:input label="Fecha" type="date" x-model="document.date" />
+            <flux:select label="Documento" x-model="document.type" :disabled="$requisitionMode ?? false">@foreach ($saleCatalogs['documents'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select>
+            <flux:input label="Fecha" type="date" x-model="document.date" :readonly="$requisitionMode ?? false" />
             <flux:input label="Número de control" value="Se asignará al emitir la factura" readonly />
             <flux:input label="Código de generación" value="Se asignará al emitir la factura" readonly />
             <flux:select label="Tipo de documento de tercero" x-model="document.thirdPartyType" x-bind:disabled="!hasBillingClient"><option value="">Selecciona un tipo</option>@foreach ($saleCatalogs['identityDocuments'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select>
@@ -121,7 +121,7 @@
         <div class="grid gap-5 md:grid-cols-[minmax(0,1fr)_15rem]">
             <div class="flex min-w-0 flex-col gap-5">
                 <div class="grid gap-3 sm:grid-cols-3">
-                    <div class="sm:col-span-3"><flux:select label="Operación" x-model="operation" x-bind:disabled="saleCatalogs.requisition">@foreach ($saleCatalogs['operations'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select></div>
+                    <div class="sm:col-span-3"><flux:select label="Operación" x-model="operation" :disabled="$requisitionMode ?? false">@foreach ($saleCatalogs['operations'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select></div>
                     <div x-show="operation === '2'" x-cloak class="sm:col-span-1"><flux:input label="Número de pagos" type="number" min="1" step="1" x-model.number="installments" x-bind:required="operation === '2'" /></div>
                     <div x-show="operation === '2'" x-cloak class="sm:col-span-2"><flux:select label="Plazos" x-model="term">@foreach ($saleCatalogs['creditTerms'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select></div>
                 </div>

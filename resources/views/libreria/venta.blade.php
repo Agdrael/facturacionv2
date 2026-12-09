@@ -20,12 +20,12 @@
 
         <fieldset class="contents" x-bind:disabled="generating || quoteLoading || !!generated">
         <section data-theme="light" class="sale-panel grid shrink-0 grid-cols-2 items-center gap-4 p-4 md:grid-cols-[1fr_1fr_1fr_auto]" aria-label="Datos de factura">
-            <flux:select label="Documento" size="sm" x-model="document.type" x-on:change="requireFiscalClientChange()" x-bind:disabled="saleCatalogs.requisition" aria-label="Tipo de documento">
+            <flux:select label="Documento" size="sm" x-model="document.type" x-on:change="requireFiscalClientChange()" :disabled="$requisitionMode" aria-label="Tipo de documento">
                 @foreach ($saleCatalogs['documents'] as $option)
                     <option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>
                 @endforeach
             </flux:select>
-            <flux:input label="Fecha" size="sm" type="date" x-model="document.date" x-bind:readonly="saleCatalogs.requisition" />
+            <flux:input label="Fecha" size="sm" type="date" x-model="document.date" :readonly="$requisitionMode" />
             <div class="flex flex-col gap-1.5">
                 <span class="sale-label">Número de control</span>
                 <span class="text-xs text-zinc-500 dark:text-zinc-400" x-text="generated?.number || 'Se asigna al generar'"></span>
@@ -135,7 +135,7 @@
                 </footer>
             </section>
 
-            <aside class="hidden min-h-0 flex-col gap-4 xl:flex" :aria-label="$requisitionMode ? 'Resumen de requisición' : 'Resumen de la venta'">
+            <aside class="hidden min-h-0 flex-col gap-4 xl:flex" aria-label="{{ $requisitionMode ? 'Resumen de requisición' : 'Resumen de la venta' }}">
                 <section data-theme="light" class="sale-panel overflow-hidden">
                     <div class="sale-panel-heading flex items-center justify-between border-b px-4 py-3"><h2 class="text-sm font-semibold">{{ $requisitionMode ? 'Receptor fijo' : 'Cliente' }}</h2><flux:button size="xs" variant="ghost" x-show="!saleCatalogs.requisition" x-on:click="editClient()"><span x-text="hasBillingClient ? 'Cambiar / Editar' : 'Seleccionar'"></span></flux:button></div>
                     <div class="flex flex-col gap-5 p-4">

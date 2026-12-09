@@ -19,6 +19,7 @@ function clientFromCatalog(client, student = '') {
 }
 
 export function createSaleWorkspace(options = {}) {
+    options = { ...options, requisition: options.requisition === true };
     const initialCode = (catalog, preferred) => options[catalog]?.find(option => option.codigo === preferred)?.codigo || options[catalog]?.[0]?.codigo || '';
     const initialClient = () => options.defaultClient?.id ? clientFromCatalog(options.defaultClient) : emptyClient();
     const workspace = {

@@ -157,6 +157,25 @@ test('the sales route renders database options and provides the protected client
         ->assertSee('name="csrf-token"', false)
         ->assertSee('Agregar y otro alumno')
         ->assertSee('Beca y bienhechor pueden incluir meses anteriores.');
+
+    $html = new DOMDocument;
+    $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+    $xpath = new DOMXPath($html);
+    $documents = $xpath->query('//select[@x-model="document.type"]');
+    expect($documents->length)->toBe(2);
+    foreach ($documents as $select) {
+        expect($select->hasAttribute('disabled'))->toBeFalse();
+        expect($select->hasAttribute('x-bind:disabled'))->toBeFalse();
+    }
+    $operation = $xpath->query('//select[@x-model="operation"]')->item(0);
+    expect($operation)->not->toBeNull();
+    expect($operation->hasAttribute('disabled'))->toBeFalse();
+    expect($operation->hasAttribute('x-bind:disabled'))->toBeFalse();
+    foreach ($xpath->query('//input[@x-model="document.date"]') as $date) {
+        expect($date->hasAttribute('readonly'))->toBeFalse();
+    }
+    expect($xpath->query('//aside[@aria-label="Resumen de la venta"]')->length)->toBe(1);
+
 });
 
 test('unauthenticated users cannot query billing clients', function () {

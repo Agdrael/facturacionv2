@@ -34,6 +34,7 @@ function client() {
 
 test('sales start without a selected client and use actual catalog codes', () => {
     const workspace = sale();
+    assert.equal(workspace.saleCatalogs.requisition, false);
     assert.equal(workspace.client.id, null);
     assert.equal(workspace.document.type, '01');
     assert.equal(workspace.document.thirdPartyType, '');
@@ -423,4 +424,40 @@ test('failed client lookup clears results and exposes a retry message', async (t
     assert.equal(workspace.clientLoading, false);
     assert.deepEqual(workspace.clientResults, []);
     assert.match(workspace.clientError, /Intenta buscar nuevamente/);
+});
+
+test('ordinary sales retain fiscal credit and independent discounts after a requisition workspace was opened', () => {
+    const internal = sale({ requisition: true });
+    internal.$watch = () => {};
+    internal.init();
+    const workspace = sale();
+    workspace.$watch = () => {};
+    workspace.init();
+    workspace.client = { ...client(), documentType: '36', document: '06140000000000' };
+    workspace.document.type = '03';
+    workspace.operation = '2';
+    workspace.installments = 3;
+    workspace.document.discount = 5;
+    workspace.observation = 'Observación fiscal de venta';
+    workspace.items = [{ id: 'product-1', productId: 1, name: 'Cuaderno', price: 1130, netPrice: '10', quantity: 2, discount: 10, discountAllowed: true }];
+
+    const payload = workspace.generationBase();
+
+    assert.equal(workspace.saleCatalogs.requisition, false);
+    assert.equal(payload.document.type, '03');
+    assert.equal(payload.document.discount, 5);
+    assert.equal(payload.operation, '2');
+    assert.equal(payload.installments, 3);
+    assert.equal(payload.client.name, 'Cliente seleccionado');
+    assert.equal(payload.items[0].discount, 10);
+    assert.equal(payload.observation, 'Observación fiscal de venta');
+    assert.equal(Object.hasOwn(payload, 'internalObservation'), false);
+    assert.equal(Object.hasOwn(payload.items[0], 'departmentId'), false);
+    workspace.newSale();
+    assert.equal(workspace.saleCatalogs.requisition, false);
+    assert.equal(workspace.document.discount, 0);
+    assert.equal(internal.saleCatalogs.requisition, true);
+    assert.equal(internal.document.type, '01');
+    assert.equal(internal.operation, '1');
+    assert.equal(internal.document.discount, 20);
 });

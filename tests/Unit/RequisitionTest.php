@@ -179,6 +179,23 @@ test('requisitions render the sales layout without academic imports or editable 
     $response->assertSee('Nueva requisición')->assertSee('Datos del producto')
         ->assertDontSee('Solicitudes Registro')->assertDontSee('Solicitudes CFP')
         ->assertDontSee('Matrícula / Colegiatura');
+
+    $html = new DOMDocument;
+    $html->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+    $xpath = new DOMXPath($html);
+    $documents = $xpath->query('//select[@x-model="document.type"]');
+    expect($documents->length)->toBe(2);
+    foreach ($documents as $select) {
+        expect($select->hasAttribute('disabled'))->toBeTrue();
+    }
+    $operation = $xpath->query('//select[@x-model="operation"]')->item(0);
+    expect($operation)->not->toBeNull();
+    expect($operation->hasAttribute('disabled'))->toBeTrue();
+    foreach ($xpath->query('//input[@x-model="document.date"]') as $date) {
+        expect($date->hasAttribute('readonly'))->toBeTrue();
+    }
+    expect($xpath->query('//aside[@aria-label="Resumen de requisición"]')->length)->toBe(1);
+
 });
 
 test('revoking transmission or module permissions blocks requisition helpers and issuing', function () {
@@ -271,4 +288,41 @@ test('failure while saving internal lines rolls back the entire sale and allows 
     expect(DB::connection('dtesantacecilia')->table('public.dte_json')->count())->toBe(0);
     DB::statement('DROP TRIGGER libreria.requisition_insert_failure');
     $this->postJson(route('libreria.requisiciones.store'), requisitionInput())->assertCreated();
+});
+
+test('an ordinary fiscal credit sale after a requisition preserves its authorized credit customer discounts and fiscal observation', function () {
+    $requisition = requisitionInput();
+    $requisition['items'][0]['quantity'] = '1';
+    $requisition['total'] = '9.04';
+    $requisition['payments'][0]['amount'] = '9.04';
+    $this->postJson(route('libreria.requisiciones.store'), $requisition)->assertCreated();
+    DB::table('public.catalogo_contabilidad')->insert(['cuenta' => '110201010101']);
+    DB::table('libreria.clientes')->insert(['id' => 2, 'nombre' => 'Empresa receptora', 'credito' => true, 'cuenta_contable' => '110201010101']);
+    $input = dteSalePayload();
+    $input['requestKey'] = (string) Str::uuid();
+    $input['document'] = [...$input['document'], 'date' => '2026-12-08', 'type' => '03', 'discount' => 5];
+    $input['client'] = [...$input['client'], 'id' => 2, 'name' => 'Empresa receptora', 'documentType' => '36', 'document' => '0614-000000-000-0',
+        'nrc' => '1234567', 'activity' => '12345', 'department' => '05', 'municipality' => '01', 'district' => '96', 'address' => 'Dirección de prueba'];
+    $input['items'][0]['quantity'] = '2';
+    $input['items'][0]['discount'] = 10;
+    $input['operation'] = '2';
+    $input['installments'] = 3;
+    $input['term'] = '01';
+    $input['payments'] = [['method' => '02', 'amount' => '5']];
+    $input['total'] = '19.32';
+    $input['observation'] = 'Observación fiscal de venta';
+
+    $response = $this->postJson(route('libreria.ventas.store'), $input)->assertCreated();
+
+    $journal = DB::table('libreria.venta_dtes')->where('id', $response->json('id'))->sole();
+    $document = json_decode($journal->documento, true);
+    $this->assertDatabaseHas('libreria.ventas', ['id' => $journal->venta_id, 'cliente_id' => 2, 'tipo_documento' => '03', 'operacion' => '2', 'pagos' => 3, 'total' => '19.32']);
+    $this->assertDatabaseHas('libreria.venta_detalles', ['venta_id' => $journal->venta_id, 'cuenta_cargo' => '110201010101', 'porcentaje_descuento' => 10]);
+    expect($document['identificacion']['tipoDte'])->toBe('03');
+    expect($document['receptor']['nombre'])->toBe('Empresa receptora');
+    expect($document['resumen']['condicionOperacion'])->toBe(2);
+    expect($document['resumen']['porcentajeDescuento'])->toBe(5.0);
+    expect($document['resumen']['observaciones'])->toBe($input['observation']);
+    expect(DB::table('libreria.requisiciones')->count())->toBe(1);
+    Http::assertNothingSent();
 });
