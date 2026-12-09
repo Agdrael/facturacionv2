@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Services\Libreria\SaleService;
 use App\Services\Reports\AccountingReportService;
 use App\Services\Reports\DocumentReportService;
+use App\Services\Reports\JournalGroupingService;
 use App\Services\Reports\ReportExportService;
 use Database\Seeders\ReportControlSeeder;
 use Illuminate\Support\Facades\DB;
@@ -278,13 +279,14 @@ test('V2 accounting preserves credit fiscal VAT and blocks inconsistent fiscal d
     expect(fn () => app(AccountingReportService::class)->build($report))->toThrow(ValidationException::class);
 });
 
-test('reports reject attempts to request V1 or combined origins', function () {
+test('library keeps V2 only while accounting accepts V1 and combined origins', function () {
     $user = prepareDocumentReports($this);
     foreach (['v1', 'all'] as $origin) {
         $filters = documentReportFilters(['origin' => $origin]);
-        $this->getJson(route('contaduria.reportes.download', ['kind' => 'ventas'] + $filters))
+        $this->getJson(route('contaduria.reportes.download', ['kind' => 'ventas'] + $filters))->assertOk();
+        $this->getJson(route('libreria.reportes.download', ['kind' => 'ventas'] + $filters))
             ->assertUnprocessable()->assertJsonValidationErrors('origin');
-        expect(fn () => app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', $filters))->toThrow(ValidationException::class);
+        expect(fn () => app(DocumentReportService::class)->build($user, 'libreria', 'ventas', $filters))->toThrow(ValidationException::class);
     }
 });
 
@@ -297,4 +299,309 @@ test('accounting downloads stream real CSV and Excel files for the selected cont
     $parameters['format'] = 'xlsx';
     $xlsx = $this->get(route('contaduria.reportes.download', $parameters))->assertOk()->assertDownload();
     expect($xlsx->streamedContent())->toStartWith('PK');
+});
+
+function prepareLegacyAccounting(TestCase $test): User
+{
+    $user = prepareDocumentReports($test);
+    DB::table('public.productos')->where('id_producto', 1)->update(['tipo_prod' => 'S', 'unidad' => '99']);
+    $db = DB::connection('receipt_legacy');
+    $db->statement('ALTER TABLE public.productos ADD COLUMN codigo TEXT');
+    $db->statement('ALTER TABLE public.productos_vendidos ADD COLUMN codigo_producto TEXT');
+    $db->statement("ATTACH DATABASE ':memory:' AS inv");
+    $db->statement('CREATE TABLE inv.inv_documentos (doc_id INTEGER PRIMARY KEY, doc_tipo TEXT, doc_numero TEXT, tipo_mov TEXT)');
+    $db->statement('CREATE TABLE inv.inv_kardex (doc_id INTEGER, producto_id INTEGER, tipo_mov TEXT, propiedad TEXT, costo_total_mov NUMERIC, cantidad_salida NUMERIC)');
+    $db->table('public.productos')->insert(['id_producto' => 1, 'codigo' => 'P1', 'p_costo' => 999, 'c_ing' => '5101', 'c_inv' => '11030101', 'tipo_prod' => 'S', 'iva2' => 'E']);
+    $db->table('public.clientes')->updateOrInsert(['id' => 8], ['nombre' => 'Cliente V1']);
+
+    return $user;
+}
+
+function legacyAccountingInvoice(array $options = []): int
+{
+    $db = DB::connection('receipt_legacy');
+    $options += ['uuid' => (string) Str::uuid(), 'number' => 'DTE-01-S004P004-'.str_pad((string) ($db->table('public.ventas')->count() + 1), 15, '0', STR_PAD_LEFT),
+        'date' => '2026-11-20', 'total' => '10.00', 'operation' => '1', 'goods' => false, 'cost' => null, 'debit' => '11010101', 'credit' => '5101'];
+    $document = $options['document'] ?? ['identificacion' => ['tipoDte' => '01', 'codigoGeneracion' => trim($options['uuid']), 'numeroControl' => trim($options['number']), 'fecEmi' => $options['date']],
+        'receptor' => ['nombre' => 'Cliente V1'],
+        'cuerpoDocumento' => [['tipoItem' => $options['goods'] ? 1 : 2, 'codigo' => 'P1', 'cantidad' => 1, 'precioUni' => (float) $options['total'],
+            'montoDescu' => 0, 'ventaExenta' => (float) $options['total'], 'ventaGravada' => 0, 'ventaNoSuj' => 0]],
+        'resumen' => ['totalExenta' => (float) $options['total'], 'totalGravada' => 0, 'totalIva' => 0, 'montoTotalOperacion' => (float) $options['total']]];
+    $id = $db->table('public.ventas')->insertGetId(['numero_factura' => $options['uuid'], 'numero_control' => $options['number'], 'fecha_sistema' => $options['date'],
+        'operacion' => $options['operation'], 'total' => $options['total'], 'id_cliente' => 8, 'id_usuario' => 1, 'anulado' => $options['annulled'] ?? false], 'id_venta');
+    $db->table('public.metodos_pago_venta')->insert(['id' => $id, 'id_venta' => $id, 'forma_pago' => '01', 'efectivo' => $options['total']]);
+    $db->table('public.productos_vendidos')->insert(['id_ventas' => $id, 'nombre_producto' => 'Servicio V1', 'id_producto' => 1, 'codigo_producto' => 'P1',
+        'precio_individual' => $options['total'], 'cantidad_vendida' => $document['cuerpoDocumento'][0]['cantidad'], 'cuenta_cargo' => $options['debit'], 'cuenta_abono' => $options['credit']]);
+    if ($options['uuid'] !== '' && ! ($options['noFiscal'] ?? false)) {
+        DB::connection('dtesantacecilia')->table('public.dte_json')->insert(['dte_id' => trim($options['uuid']), 'resultado' => json_encode($document)]);
+    }
+    if ($options['cost'] !== null) {
+        $db->table('inv.inv_documentos')->insert(['doc_id' => $id, 'doc_tipo' => 'DTE-'.$document['identificacion']['tipoDte'], 'doc_numero' => $options['uuid'], 'tipo_mov' => 'VENTA']);
+        $db->table('inv.inv_kardex')->insert(['doc_id' => $id, 'producto_id' => 1, 'tipo_mov' => 'VENTA', 'propiedad' => 'PROPIO',
+            'cantidad_salida' => $document['cuerpoDocumento'][0]['cantidad'], 'costo_total_mov' => $options['cost']]);
+    }
+
+    return $id;
+}
+
+test('combined accounting includes P004 V1 before bridge activation and groups the shared cash and income accounts', function () {
+    $user = prepareLegacyAccounting($this);
+    documentReportSale($user);
+    legacyAccountingInvoice(['number' => 'DTE-01-S004P001-000000000000001']);
+    legacyAccountingInvoice();
+    $filters = documentReportFilters();
+    unset($filters['origin']);
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', $filters);
+    expect($report['rows'])->toHaveCount(3);
+    expect($report['filters']['origin'])->toBe('all');
+    expect($report['summary']['total'])->toBe(7650);
+    $journal = app(AccountingReportService::class)->build($report);
+    $entries = collect($journal['journal']['rows']);
+    expect($entries->where(0, '11010101'))->toHaveCount(1);
+    expect($entries->firstWhere(0, '11010101'))->toMatchArray([1 => 'Caja General', 4 => '76.50']);
+    expect($entries->firstWhere(0, '5101')[5])->toBe('70.00');
+    expect($entries->firstWhere(0, '21090101')[5])->toBe('6.50');
+    expect($journal['journalTotal'])->toBe(7650);
+    expect($entries->first()[2])->toContain('P001/P004', 'V1/V2');
+    $v1 = app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', array_replace($filters, ['origin' => 'v1', 'register' => 'P004']));
+    expect($v1['rows'])->toHaveCount(1);
+    Http::assertNothingSent();
+});
+
+test('V2 owns copies by normalized UUID and unique control even when V1 has another date', function () {
+    $user = prepareLegacyAccounting($this);
+    $id = documentReportSale($user);
+    $native = DB::table('libreria.venta_dtes')->find($id);
+    $document = json_decode($native->documento, true);
+    legacyAccountingInvoice(['uuid' => ' '.strtolower($native->codigo_generacion).' ', 'number' => $native->numero_control, 'date' => '2026-11-19', 'total' => '56.50', 'document' => $document]);
+    legacyAccountingInvoice(['uuid' => '', 'number' => ' '.$native->numero_control.' ', 'date' => '2026-11-19', 'total' => '56.50']);
+    $service = app(DocumentReportService::class);
+    foreach (['all', 'v1'] as $origin) {
+        $report = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['from' => '2026-11-19', 'to' => '2026-11-19', 'origin' => $origin]));
+        expect($report['rows'])->toHaveCount(0);
+    }
+    $report = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['from' => '2026-11-19', 'origin' => 'all']));
+    expect($report['rows'])->toHaveCount(1);
+    expect($report['summary']['total'])->toBe(5650);
+    DB::table('libreria.ventas')->update(['estado' => 'ANULADO']);
+    $report = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['from' => '2026-11-19', 'origin' => 'all', 'status' => 'todos']));
+    expect($report['summary']['annulled'])->toBe(1);
+    expect($report['summary']['total'])->toBe(0);
+});
+
+test('contradictory identities are visible without counting their money and block the full journal', function () {
+    $user = prepareLegacyAccounting($this);
+    $id = documentReportSale($user);
+    $native = DB::table('libreria.venta_dtes')->find($id);
+    legacyAccountingInvoice(['uuid' => $native->codigo_generacion, 'number' => $native->numero_control, 'total' => '12.00']);
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'all']));
+    expect($report['summary']['unverified'])->toBe(2);
+    expect($report['summary']['total'])->toBe(0);
+    expect($report['rows'][0]['identityIssue'])->not->toBeNull();
+    expect(fn () => app(AccountingReportService::class)->build($report))->toThrow(ValidationException::class);
+    expect(app(ReportExportService::class)->table($report)['rows'][0])->toContain($report['rows'][0]['identityIssue']);
+});
+
+test('receipt integration copies are excluded but separate V1 abonos sharing invoice name date and amount remain', function () {
+    $user = prepareLegacyAccounting($this);
+    $input = receiptPayload();
+    $input['payments'] = [['method' => '01', 'amount' => '8'], ['method' => '02', 'amount' => '5']];
+    $this->postJson(route('libreria.recibos.store'), $input)->assertCreated();
+    $db = DB::connection('receipt_legacy');
+    foreach ([1, 2] as $index) {
+        $db->table('public.recibos')->insert(['uuid_asignado' => 'MISMA-FACTURA', 'nombre_cliente' => 'Misma persona', 'fecha_sistema' => '2026-11-20',
+            'numero_caja' => 'P004', 'precio' => '5.00', 'tarjeta' => false, 'cuenta_cargo' => '11010101', 'cuenta_abono' => '110201010101', 'codigo_recibo' => 'Abono']);
+    }
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'recibos', documentReportFilters(['origin' => 'all']));
+    expect($report['rows'])->toHaveCount(3);
+    expect($report['summary']['total'])->toBe(2000);
+    $entries = collect(app(AccountingReportService::class)->build($report)['journal']['rows']);
+    expect($entries->where(0, '11010101'))->toHaveCount(1);
+    expect($entries->firstWhere(0, '11010101')[4])->toBe('20.00');
+    expect($entries->where(0, '110201010101'))->toHaveCount(2);
+    expect($db->table('public.recibos')->count())->toBe(4);
+});
+
+test('V1 uses historical costs and reports missing costs instead of replacing them with current product prices', function () {
+    $user = prepareLegacyAccounting($this);
+    $id = legacyAccountingInvoice(['goods' => true, 'cost' => '4.25']);
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'v1']));
+    expect($report['rows'][0]['accountingIssue'])->toBeNull();
+    $journal = app(AccountingReportService::class)->build($report);
+    $entries = collect($journal['journal']['rows']);
+    expect($entries->firstWhere(0, '411002010901')[4])->toBe('4.25');
+    expect($entries->firstWhere(0, '11030101')[5])->toBe('4.25');
+    expect($entries->pluck(0)->all())->toBe(['11010101', '411002010901', '11030101', '5101']);
+    DB::connection('receipt_legacy')->table('inv.inv_kardex')->delete();
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'v1']));
+    expect($report['rows'][0]['accountingIssue'])->not->toBeNull();
+    expect(fn () => app(AccountingReportService::class)->build($report))->toThrow(ValidationException::class);
+});
+
+test('V1 credit reference payments are not collected again and missing fiscal data blocks the journal', function () {
+    $user = prepareLegacyAccounting($this);
+    legacyAccountingInvoice(['operation' => '2', 'debit' => '110201010101']);
+    $service = app(DocumentReportService::class);
+    $report = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'v1']));
+    expect($report['summary'])->toMatchArray(['total' => 1000, 'collected' => 0, 'credit' => 1000]);
+    DB::connection('dtesantacecilia')->table('public.dte_json')->delete();
+    $report = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'v1']));
+    expect($report['rows'][0]['fiscalIssue'])->not->toBeNull();
+    expect(fn () => app(AccountingReportService::class)->build($report))->toThrow(ValidationException::class);
+});
+
+test('grouping preserves bank and V1 auxiliary details and keeps dates and debit credit natures separate', function () {
+    prepareDocumentReports($this);
+    $entry = ['account' => '11010101', 'concept' => 'Cliente', 'debit' => 100, 'credit' => 0, 'stage' => 0, 'date' => '2026-11-20',
+        'register' => 'P001', 'source' => 'V2', 'number' => 'DTE1', 'student' => '', 'references' => []];
+    $input = [];
+    foreach (['2026-11-20', '2026-11-21'] as $date) {
+        foreach (['11010101', '110102010501', '110201010101', '2107010116', '5101'] as $account) {
+            foreach ([1, 2] as $copy) {
+                $input[] = array_replace($entry, ['date' => $date, 'account' => $account, 'number' => 'DTE'.$copy]);
+                $input[] = array_replace($entry, ['date' => $date, 'account' => $account, 'number' => 'DTE'.$copy, 'stage' => 4, 'debit' => 0, 'credit' => 100]);
+            }
+        }
+    }
+    $rows = app(JournalGroupingService::class)->group($input, 'ventas');
+    $rows = collect($rows);
+    expect($rows->where(0, '11010101'))->toHaveCount(4);
+    expect($rows->where(0, '5101'))->toHaveCount(4);
+    foreach (['110102010501', '110201010101', '2107010116'] as $account) {
+        expect($rows->where(0, $account))->toHaveCount(8);
+    }
+    expect($rows->where(0, '11010101')->first()[4])->toBe('2.00');
+});
+
+test('combined source availability never silently falls back to V2', function () {
+    $user = prepareLegacyAccounting($this);
+    documentReportSale($user);
+    config(['receipts.legacy_connection' => 'missing_reports_connection']);
+    $service = app(DocumentReportService::class);
+    expect(fn () => $service->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'all'])))->toThrow(ValidationException::class, 'No se pudo consultar V1');
+    expect($service->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'v2']))['rows'])->toHaveCount(1);
+});
+
+test('legacy catalogue income accounts and academic stored accounts follow the two original V1 flows', function () {
+    $user = prepareLegacyAccounting($this);
+    $regular = legacyAccountingInvoice();
+    $academic = legacyAccountingInvoice();
+    $db = DB::connection('receipt_legacy');
+    $db->table('public.productos_vendidos')->where('id_ventas', $regular)->update(['cuenta_abono' => null]);
+    $db->table('public.productos_vendidos')->where('id_ventas', $academic)->update(['id_producto' => null, 'codigo_producto' => null,
+        'nombre_producto' => 'Colegiatura noviembre', 'cuenta_abono' => '51010102010102']);
+    $uuid = $db->table('public.ventas')->where('id_venta', $academic)->value('numero_factura');
+    $remote = DB::connection('dtesantacecilia')->table('public.dte_json')->where('dte_id', $uuid);
+    $document = json_decode($remote->value('resultado'), true);
+    $document['cuerpoDocumento'][0]['descripcion'] = 'Colegiatura noviembre';
+    $document['cuerpoDocumento'][0]['codigo'] = '02020202002';
+    $remote->update(['resultado' => json_encode($document)]);
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'v1']));
+    expect(array_column($report['rows'], 'accountingIssue'))->toBe([null, null]);
+    $entries = collect(app(AccountingReportService::class)->build($report)['journal']['rows']);
+    expect($entries->firstWhere(0, '11010101')[4])->toBe('20.00');
+    expect($entries->firstWhere(0, '5101')[5])->toBe('10.00');
+    expect($entries->firstWhere(0, '51010102010102')[5])->toBe('10.00');
+});
+
+test('a control without independent fiscal evidence cannot hide a document just because its total matches V2', function () {
+    $user = prepareLegacyAccounting($this);
+    $id = documentReportSale($user);
+    $native = DB::table('libreria.venta_dtes')->find($id);
+    DB::connection('dtesantacecilia')->table('public.dte_json')->delete();
+    legacyAccountingInvoice(['uuid' => '', 'number' => $native->numero_control, 'total' => '56.50']);
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'all']));
+    expect($report['rows'])->toHaveCount(2);
+    expect($report['summary']['unverified'])->toBe(2);
+    expect(fn () => app(AccountingReportService::class)->build($report))->toThrow(ValidationException::class);
+});
+
+test('V1 copies are collapsed by fiscal identity but contradictory controls retain every affected document', function () {
+    $user = prepareLegacyAccounting($this);
+    $uuid = (string) Str::uuid();
+    $number = 'DTE-01-S004P004-000000000000001';
+    legacyAccountingInvoice(['uuid' => $uuid, 'number' => $number]);
+    legacyAccountingInvoice(['uuid' => ' '.strtolower($uuid).' ', 'number' => $number]);
+    legacyAccountingInvoice(['uuid' => '', 'number' => $number]);
+    $service = app(DocumentReportService::class);
+    $report = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'v1']));
+    expect($report['rows'])->toHaveCount(1);
+    expect($report['summary']['total'])->toBe(1000);
+    legacyAccountingInvoice(['number' => $number, 'total' => '12.00']);
+    $report = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'v1']));
+    expect($report['rows'])->toHaveCount(4);
+    expect($report['summary']['unverified'])->toBe(4);
+    expect($report['summary']['total'])->toBe(0);
+    expect(fn () => app(AccountingReportService::class)->build($report))->toThrow(ValidationException::class);
+});
+
+test('V1 credit fiscal mixed payment change VAT and historical cost produce the same journal in every format', function () {
+    $user = prepareLegacyAccounting($this);
+    $uuid = (string) Str::uuid();
+    $number = 'DTE-03-S004P004-000000000000001';
+    $document = ['identificacion' => ['tipoDte' => '03', 'codigoGeneracion' => $uuid, 'numeroControl' => $number, 'fecEmi' => '2026-11-20'],
+        'receptor' => ['nombre' => 'Empresa V1', 'nit' => '06140000000000'],
+        'cuerpoDocumento' => [['tipoItem' => 1, 'codigo' => 'P1', 'cantidad' => 1, 'precioUni' => 10, 'montoDescu' => 0, 'ventaExenta' => 0, 'ventaGravada' => 10, 'ventaNoSuj' => 0]],
+        'resumen' => ['totalExenta' => 0, 'totalGravada' => 10, 'montoTotalOperacion' => 11.30, 'tributos' => [['codigo' => '20', 'valor' => 1.30]]]];
+    $id = legacyAccountingInvoice(['uuid' => $uuid, 'number' => $number, 'total' => '11.30', 'document' => $document, 'cost' => '4.25']);
+    $db = DB::connection('receipt_legacy');
+    $db->table('public.metodos_pago_venta')->where('id_venta', $id)->update(['forma_pago' => '01,03', 'efectivo' => 10, 'tarjetac' => 5]);
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'all']));
+    expect($report['summary'])->toMatchArray(['total' => 1130, 'collected' => 1130, 'methods' => ['01' => 630, '03' => 500]]);
+    $journal = app(AccountingReportService::class)->build($report);
+    $rows = $journal['journal']['rows'];
+    expect(array_column($rows, 0))->toBe(['11010101', '411002010901', '21090101', '11030101', '5101']);
+    expect($rows[2][5])->toBe('1.30');
+    expect($journal['journalTotal'])->toBe(1555);
+    $export = app(ReportExportService::class);
+    $stream = fopen('php://temp', 'w+b');
+    $export->csv($journal, $stream);
+    rewind($stream);
+    fgetcsv($stream, escape: '');
+    $csv = [];
+    while (($row = fgetcsv($stream, escape: '')) !== false) {
+        $csv[] = $row;
+    }
+    fclose($stream);
+    expect($csv)->toBe($rows);
+    $path = tempnam(sys_get_temp_dir(), 'journal-');
+    try {
+        $export->xlsx($journal, $path);
+        $book = IOFactory::load($path);
+        foreach ($rows as $index => $row) {
+            expect($book->getSheet(0)->getCell('A'.($index + 6))->getValue())->toBe($row[0]);
+            expect($book->getSheet(0)->getCell('B'.($index + 6))->getValue())->toBe($row[1]);
+            expect($book->getSheet(0)->getCell('C'.($index + 6))->getValue())->toBe($row[2]);
+            foreach ([4 => 'E', 5 => 'F'] as $field => $column) {
+                expect((float) $book->getSheet(0)->getCell($column.($index + 6))->getValue())->toBe((float) $row[$field]);
+            }
+        }
+        $book->disconnectWorksheets();
+    } finally {
+        File::delete($path);
+    }
+    expect($export->pdf($journal))->toStartWith('%PDF-');
+    $db->table('inv.inv_kardex')->update(['cantidad_salida' => 2]);
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'v1']));
+    expect($report['rows'][0]['accountingIssue'])->not->toBeNull();
+    expect(fn () => app(AccountingReportService::class)->build($report))->toThrow(ValidationException::class);
+});
+
+test('bridge confirmations can complete V1 receipt amounts without a turn but contradictory amounts block accounting', function () {
+    $user = prepareLegacyAccounting($this);
+    DB::statement('CREATE TABLE libreria.legacy_cash_movements (legacy_id INTEGER, kind TEXT, register TEXT, confirmed_at TEXT, confirmed_amount NUMERIC, confirmed_method TEXT, excluded BOOLEAN)');
+    $legacy = DB::connection('receipt_legacy');
+    $id = $legacy->table('public.recibos')->insertGetId(['nombre_cliente' => 'Recibo conciliado', 'fecha_sistema' => '2026-11-20', 'numero_caja' => 'P004',
+        'precio' => null, 'tarjeta' => null, 'cuenta_cargo' => '11010101', 'cuenta_abono' => '5101']);
+    DB::table('libreria.legacy_cash_movements')->insert(['legacy_id' => $id, 'kind' => 'recibo', 'register' => 'P004', 'confirmed_at' => '2026-11-20 12:00:00',
+        'confirmed_amount' => 10, 'confirmed_method' => '01', 'excluded' => true]);
+    $service = app(DocumentReportService::class);
+    $report = $service->build($user, 'contaduria', 'recibos', documentReportFilters(['origin' => 'v1']));
+    expect($report['summary']['total'])->toBe(1000);
+    expect(app(AccountingReportService::class)->build($report)['journalTotal'])->toBe(1000);
+    $legacy->table('public.recibos')->where('id', $id)->update(['precio' => 12]);
+    $report = $service->build($user, 'contaduria', 'recibos', documentReportFilters(['origin' => 'v1']));
+    expect($report['rows'][0]['paymentIssue'])->not->toBeNull();
+    expect($report['summary']['unverified'])->toBe(1);
+    expect(fn () => app(AccountingReportService::class)->build($report))->toThrow(ValidationException::class);
 });

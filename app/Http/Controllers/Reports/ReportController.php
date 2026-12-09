@@ -32,7 +32,7 @@ class ReportController extends Controller
             $report = $accounting->build($report);
         }
         $format = $request->validated('format');
-        $filename = ($request->validated('view') === 'partidas' ? 'partidas-' : '').$report['kind'].'-'.$report['filters']['from'].'-'.$report['filters']['to'].'-'.$report['filters']['register'].'.'.$format;
+        $filename = ($request->validated('view') === 'partidas' ? 'partidas-' : '').$report['kind'].'-'.$report['filters']['from'].'-'.$report['filters']['to'].'-'.$report['filters']['register'].'-'.$report['filters']['origin'].'.'.$format;
         if ($format === 'pdf') {
             return response($export->pdf($report), 200, ['Content-Type' => 'application/pdf',
                 'Content-Disposition' => 'inline; filename="'.$filename.'"', 'Cache-Control' => 'private, no-store']);

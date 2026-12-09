@@ -17,7 +17,7 @@ use stdClass;
 
 class DocumentReportService
 {
-    public function __construct(private CashMovementCalculator $money, private ResolvePuntoVentaById $points) {}
+    public function __construct(private CashMovementCalculator $money, private ResolvePuntoVentaById $points, private LegacyDocumentReportService $legacy, private ReportIdentityService $identities) {}
 
     /** @param array<string, mixed> $filters
      * @return array<string, mixed> */
@@ -25,8 +25,8 @@ class DocumentReportService
     {
         abort_unless(in_array($area, ['libreria', 'contaduria'], true) && in_array($kind, ['ventas', 'recibos'], true), 404);
         Gate::forUser($user)->authorize($area.'.reportes.'.$kind);
-        $this->require(! isset($filters['origin']) || $filters['origin'] === 'v2', 'Los reportes incluyen únicamente documentos de Facturación V2.');
-        $filters['origin'] = 'v2';
+        $filters['origin'] ??= $area === 'contaduria' ? 'all' : 'v2';
+        $this->require(in_array($filters['origin'], $area === 'contaduria' ? ['all', 'v1', 'v2'] : ['v2'], true), 'Selecciona un origen permitido para este reporte.');
         $from = CarbonImmutable::parse($filters['from'], 'America/El_Salvador');
         $to = CarbonImmutable::parse($filters['to'], 'America/El_Salvador');
         $this->require($from <= $to && $from->diffInDays($to) < config('reports.max_days'), 'Selecciona un período de hasta '.config('reports.max_days').' días.');
@@ -34,7 +34,17 @@ class DocumentReportService
         $register = $filters['register'] ?? ($area === 'libreria' ? $assigned : 'all');
         abort_if($area === 'libreria' && $register !== $assigned, 403, 'Solo puedes consultar los reportes de tu caja asignada.');
         $filters['register'] = $register;
-        $rows = $kind === 'ventas' ? $this->sales($filters) : $this->receipts($filters);
+        $rows = $filters['origin'] === 'v1' ? [] : ($kind === 'ventas' ? $this->sales($filters) : $this->receipts($filters));
+        if ($filters['origin'] !== 'v2') {
+            $legacy = $this->legacy->read($kind, $filters);
+            foreach ($legacy as &$row) {
+                if ($kind === 'ventas') {
+                    $this->fiscal($row, $row['document']);
+                }
+            }
+            unset($row);
+            $rows = $kind === 'ventas' ? $this->identities->sales($rows, $legacy) : [...$rows, ...$legacy];
+        }
         $this->require(count($rows) <= config('reports.max_documents'), 'Hay demasiados documentos. Reduce el período o selecciona una caja.');
         $rows = array_values(array_filter($rows, fn (array $row): bool => $filters['status'] === 'todos' || $row['annulled'] === ($filters['status'] === 'anulados')));
         usort($rows, fn (array $a, array $b): int => [$a['date'], $a['register'], $a['source'], $a['id']] <=> [$b['date'], $b['register'], $b['source'], $b['id']]);
@@ -43,7 +53,7 @@ class DocumentReportService
             if ($row['annulled']) {
                 $summary['annulled']++;
                 $summary['annulledAmount'] += $row['total'] ?? 0;
-            } elseif ($row['paymentIssue'] !== null) {
+            } elseif ($row['paymentIssue'] !== null || ! empty($row['identityIssue'])) {
                 $summary['unverified']++;
             } else {
                 foreach (['total', 'collected', 'credit'] as $field) {
@@ -104,6 +114,7 @@ class DocumentReportService
             $row['observation'] = $document['resumen']['observaciones'] ?? '';
             $row['lines'] = $details->get($sale->id, collect())->all();
             $row['inventoryId'] = $sale->inventario_doc_id;
+            $row['references'] = array_values(array_unique(array_filter(array_column($this->json($sale->payment_data)['received'] ?? [], 'reference'))));
             $row['document'] = $document;
             $this->fiscal($row, $document);
             $this->payments($row, function () use ($sale): array {
@@ -138,6 +149,7 @@ class DocumentReportService
             $lines = $details->get($receipt->id, collect());
             $row['lines'] = $lines->all();
             $row['description'] = $lines->pluck('description')->implode('; ');
+            $row['references'] = $payments->get($receipt->id, collect())->pluck('reference')->filter()->unique()->values()->all();
             $row['observation'] = $receipt->observation ?? '';
             $row['student'] = $lines->map(fn (stdClass $line): mixed => $this->json($line->data)['student']['id'] ?? null)->filter()->unique()->implode(', ');
             $this->payments($row, fn (): array => $this->money->native($payments->get($receipt->id, collect())->map(fn (stdClass $p): array => ['method' => (string) $p->method, 'amount' => (string) $p->amount])->all(), (string) $receipt->change, (string) $receipt->total));
@@ -173,6 +185,7 @@ class DocumentReportService
     {
         return compact('source', 'id', 'date', 'register', 'number', 'uuid', 'client', 'operator', 'annulled') + [
             'state' => $annulled ? 'ANULADO' : $state, 'total' => is_numeric($total) ? $this->money->cents($total) : null,
+            'identityIssue' => null, 'accountingIssue' => null, 'references' => [],
             'type' => '', 'student' => '', 'description' => '', 'observation' => '', 'payments' => [], 'collected' => null,
             'credit' => null, 'exempt' => null, 'taxed' => null, 'vat' => null, 'paymentIssue' => null, 'fiscalIssue' => null,
         ];
@@ -207,6 +220,7 @@ class DocumentReportService
         }
         try {
             $identity = $document['identificacion'] ?? [];
+            $this->require(! isset($identity['tipoDte']) || $identity['tipoDte'] === $row['type'], 'El tipo del contenido fiscal no coincide con el documento.');
             $this->require(! isset($identity['codigoGeneracion']) || $this->identity($identity['codigoGeneracion']) === $this->identity($row['uuid']), 'El código de generación del contenido fiscal no coincide.');
             $this->require(! isset($identity['numeroControl']) || $this->identity($identity['numeroControl']) === $this->identity($row['number']), 'El número de control del contenido fiscal no coincide.');
             $this->require(! isset($summary['montoTotalOperacion']) || $this->money->cents($summary['montoTotalOperacion']) === $row['total'], 'El importe fiscal no coincide con el documento.');

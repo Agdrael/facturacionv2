@@ -9,13 +9,18 @@
     <div class="mx-auto max-w-6xl space-y-6" x-data x-init="@if($errors->any()) $nextTick(() => $flux.modal('report-error').show()) @endif">
         <header><p class="mb-1.5 text-xs text-zinc-500 dark:text-zinc-400">{{ $area === 'libreria' ? 'Librería' : 'Contaduría' }} <span class="mx-1.5">/</span> Reportes</p><h1 class="text-2xl font-semibold tracking-tight">Reportes de ventas y recibos</h1><p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{{ $area === 'libreria' ? 'Consulta los documentos y cobros de tu caja.' : 'Consulta los documentos de las cajas y elige el formato de descarga.' }}</p></header>
         <form method="GET" target="_blank" rel="noopener" action="{{ route($area.'.reportes.download', $kinds[0]) }}" class="space-y-5">
-            <input type="hidden" name="origin" value="v2" />
+            @if($area === 'contaduria')
+                @php($origins = [['value' => 'all', 'label' => 'V1 + V2 (sin copias duplicadas)'], ['value' => 'v1', 'label' => 'Emitidos en V1'], ['value' => 'v2', 'label' => 'Emitidos en V2']])
+            @else
+                <input type="hidden" name="origin" value="v2" />
+            @endif
             <section data-theme="light" class="sale-panel overflow-visible">
                 <div class="sale-panel-heading rounded-t-2xl px-5 py-4"><h2 class="text-sm font-semibold">Período y filtros</h2></div>
                 <div class="grid items-end gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
                     <flux:input label="Desde" type="date" name="from" :value="$previous('from', $today)" :max="$today" required />
                     <flux:input label="Hasta" type="date" name="to" :value="$previous('to', $today)" :max="$today" required />
                     @if($area === 'contaduria')
+                        <x-catalog-select name="origin" label="Origen de emisión" :options="$origins" :value="$previous('origin', 'all')" :required="true" />
                         <x-catalog-select name="register" label="Caja" :options="$registers" :value="$previous('register', 'all')" :required="true" />
                     @else
                         <div><p class="sale-label">Caja asignada</p><p class="mt-3 text-lg font-semibold">{{ $register }}</p><input type="hidden" name="register" value="{{ $register }}" /></div>
@@ -39,8 +44,8 @@
                 @endforeach
             </div>
         </form>
-        <div class="rounded-xl border border-brand-yellow/30 bg-brand-yellow/5 p-4 text-xs leading-6 text-zinc-500 dark:text-zinc-400"><p>Se incluyen únicamente documentos emitidos en Facturación V2.</p><p>El efectivo se presenta neto de cambio. Los cobros de CXC no se suman como nuevas ventas. El crédito pendiente corresponde a la emisión, no al saldo actual de CXC.</p><p>Los anulados se muestran aparte y no representan devoluciones. Los datos incompletos se identifican para revisión; no se estiman.</p></div>
-        @if($area === 'contaduria')<p class="text-xs leading-6 text-zinc-500 dark:text-zinc-400">Las partidas conservan las columnas CUENTA, CONCEPTO1, CONCEPTO2, CONTRA, CARGO y ABONO. Se generan para documentos vigentes y se bloquean ante datos incompletos o diferencias. El costo procede del kardex histórico.</p>@endif
+        <div class="rounded-xl border border-brand-yellow/30 bg-brand-yellow/5 p-4 text-xs leading-6 text-zinc-500 dark:text-zinc-400"><p>{{ $area === 'contaduria' ? 'Se incluyen los documentos del origen seleccionado. Las copias integradas se excluyen y V2 prevalece cuando representa la misma operación.' : 'Se incluyen únicamente documentos emitidos en Facturación V2.' }}</p><p>El efectivo se presenta neto de cambio. Los cobros de CXC no se suman como nuevas ventas. El crédito pendiente corresponde a la emisión, no al saldo actual de CXC.</p><p>Los anulados se muestran aparte y no representan devoluciones. Los datos incompletos se identifican para revisión; no se estiman.</p></div>
+        @if($area === 'contaduria')<p class="text-xs leading-6 text-zinc-500 dark:text-zinc-400">Las partidas se acumulan por día y cuenta, excepto CXC, bancos y auxiliares V1. Mantienen los cargos y abonos separados. Conservan las columnas CUENTA, CONCEPTO1, CONCEPTO2, CONTRA, CARGO y ABONO. Se generan para documentos vigentes y se bloquean ante datos incompletos o diferencias. El costo procede del kardex histórico. Los documentos V1 sin datos verificables se identifican para revisión y bloquean las partidas.</p>@endif
         <x-catalog-notice name="report-error" title="Revisar el reporte" kind="error">{{ implode(' ', $errors->all()) }}</x-catalog-notice>
     </div>
 </x-layouts::app>

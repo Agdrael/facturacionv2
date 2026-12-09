@@ -34,7 +34,7 @@ class ReportExportService
             if ($sale) {
                 $cells = [...$cells, $this->amount($row['exempt']), $this->amount($row['taxed']), $this->amount($row['vat'])];
             }
-            $cells[] = implode(' ', array_filter([$row['paymentIssue'], $row['fiscalIssue']]));
+            $cells[] = implode(' ', array_filter([$row['paymentIssue'], $row['fiscalIssue'], $row['identityIssue'] ?? null, $row['accountingIssue'] ?? null]));
             $rows[] = $cells;
         }
 
@@ -82,7 +82,7 @@ class ReportExportService
         $sheet = $book->getActiveSheet()->setTitle('Detalle');
         $last = Coordinate::stringFromColumnIndex(count($table['headers']));
         $sheet->mergeCells('A1:'.$last.'1')->setCellValueExplicit('A1', 'Colegio Santa Cecilia · '.$report['title'], DataType::TYPE_STRING);
-        $sheet->mergeCells('A2:'.$last.'2')->setCellValueExplicit('A2', 'Del '.$report['filters']['from'].' al '.$report['filters']['to'].' · Caja '.$report['filters']['register'].' · Origen '.$report['filters']['origin'], DataType::TYPE_STRING);
+        $sheet->mergeCells('A2:'.$last.'2')->setCellValueExplicit('A2', 'Del '.$report['filters']['from'].' al '.$report['filters']['to'].' · Caja '.$report['filters']['register'].' · Origen '.($report['filters']['origin'] === 'all' ? 'V1 + V2' : strtoupper($report['filters']['origin'])), DataType::TYPE_STRING);
         $sheet->mergeCells('A3:'.$last.'3')->setCellValueExplicit('A3', 'Generado '.$report['generatedAt'].' por '.$report['generatedBy'].' · Importes en USD · Estado: '.$report['filters']['status'], DataType::TYPE_STRING);
         foreach ($table['headers'] as $index => $header) {
             $column = Coordinate::stringFromColumnIndex($index + 1);
@@ -130,7 +130,7 @@ class ReportExportService
                 $summary->getStyle('B'.$row)->getNumberFormat()->setFormatCode('"$"#,##0.00;[Red]("$"#,##0.00)');
             }
         }
-        $summary->setCellValue('A'.(count($values) + 5), 'Los totales vigentes excluyen anulados y documentos con pagos por conciliar.');
+        $summary->setCellValue('A'.(count($values) + 5), 'Los totales vigentes excluyen anulados y documentos con importes o identidad por conciliar.');
         $summary->setCellValue('A'.(count($values) + 6), 'Los importes desconocidos se dejan en blanco; no se estiman.');
         $book->setActiveSheetIndex(0);
         try {

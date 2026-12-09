@@ -12,6 +12,8 @@ use stdClass;
 
 class AccountingReportService
 {
+    public function __construct(private JournalGroupingService $grouping) {}
+
     /** @var array<int, stdClass> */
     private array $products = [];
 
@@ -23,7 +25,7 @@ class AccountingReportService
     public function build(array $report): array
     {
         abort_unless($report['area'] === 'contaduria', 403);
-        $this->require(($report['filters']['origin'] ?? null) === 'v2', 'Las partidas incluyen únicamente documentos de Facturación V2.');
+
         $this->require($report['filters']['status'] === 'vigentes', 'Las partidas se generan para documentos vigentes. Consulta las anulaciones en el detalle de documentos.');
         if ($report['kind'] === 'ventas') {
             $this->loadProductsAndCosts($report['rows']);
@@ -32,17 +34,18 @@ class AccountingReportService
         $debit = $credit = 0;
         foreach ($report['rows'] as $document) {
             $this->require(! $document['annulled'] && $document['paymentIssue'] === null, $document['number'].': sus importes requieren conciliación antes de exportar partidas.');
+            $this->require(empty($document['identityIssue']) && empty($document['accountingIssue']), $document['number'].': '.($document['identityIssue'] ?? $document['accountingIssue'] ?? 'Revisa la identidad contable.'));
             $entries = $report['kind'] === 'ventas' ? $this->sale($document) : $this->receipt($document);
             foreach ($entries as $entry) {
                 $this->require(trim($entry['account']) !== '' && trim($entry['account']) !== '00', $document['number'].': falta una cuenta contable válida.');
                 $debit += $entry['debit'];
                 $credit += $entry['credit'];
-                $rows[] = [$entry['account'], $entry['concept'], $document['source'].' '.$document['register'].' '.$document['date'].' '.$document['number'].($document['student'] ? ' Alumno '.$document['student'] : ''), '',
-                    $entry['debit'] === 0 ? '' : ReceiptMoney::decimal($entry['debit']), $entry['credit'] === 0 ? '' : ReceiptMoney::decimal($entry['credit'])];
+                $rows[] = [...$entry, 'date' => $document['date'], 'register' => $document['register'], 'source' => $document['source'],
+                    'number' => $document['number'], 'student' => $document['student'], 'references' => $document['references'] ?? []];
             }
         }
         $this->require($debit === $credit, 'Las partidas no cuadran. Revisa las cuentas, impuestos e importes de origen.');
-        $report['journal'] = ['headers' => ['CUENTA', 'CONCEPTO1', 'CONCEPTO2', 'CONTRA', 'CARGO', 'ABONO'], 'rows' => $rows, 'moneyColumns' => [5, 6]];
+        $report['journal'] = ['headers' => ['CUENTA', 'CONCEPTO1', 'CONCEPTO2', 'CONTRA', 'CARGO', 'ABONO'], 'rows' => $this->grouping->group($rows, $report['kind']), 'moneyColumns' => [5, 6]];
         $report['journalTotal'] = $debit;
         $report['title'] = 'Partidas de '.$report['kind'];
 
@@ -50,7 +53,7 @@ class AccountingReportService
     }
 
     /** @param array<string, mixed> $row
-     * @return list<array{account: string, concept: string, debit: int, credit: int}> */
+     * @return list<array{account: string, concept: string, debit: int, credit: int, stage: int}> */
     private function receipt(array $row): array
     {
         $entries = [];
@@ -71,7 +74,7 @@ class AccountingReportService
     }
 
     /** @param array<string, mixed> $row
-     * @return list<array{account: string, concept: string, debit: int, credit: int}> */
+     * @return list<array{account: string, concept: string, debit: int, credit: int, stage: int}> */
     private function sale(array $row): array
     {
         $this->require($row['fiscalIssue'] === null, $row['number'].': no tiene información fiscal suficiente para generar su partida.');
@@ -101,7 +104,7 @@ class AccountingReportService
             $entries[] = $this->entry($credit, $name, 0, $gross[$index] - $taxes[$index]);
         }
         if ($row['vat'] > 0) {
-            $entries[] = $this->entry(config('reports.vat_account'), 'IVA débito fiscal', 0, $row['vat']);
+            $entries[] = $this->entry(config('reports.vat_account'), 'IVA débito fiscal', 0, $row['vat'], 2);
         }
         if ($row['operation'] === '2' && $row['collected'] > 0) {
             $initial = ReceiptMoney::distribute($row['collected'], $weights);
@@ -116,17 +119,18 @@ class AccountingReportService
         foreach ($lines as $index => $line) {
             $productId = (int) $line->producto_id;
             $product = $this->products[$productId] ?? null;
+            $inventoryAccount = $row['source'] === 'V1' ? ($row['inventoryAccounts'][$productId] ?? '') : ($product->c_inv ?? '');
             $body = $row['document']['cuerpoDocumento'][$index] ?? [];
-            $goods = ($body['tipoItem'] ?? null) === 1;
+            $goods = (int) ($body['tipoItem'] ?? 0) === 1;
             if (! $goods || isset($seen[$productId])) {
                 continue;
             }
             $seen[$productId] = true;
-            $movements = $this->costs[$row['inventoryId'].':'.$productId] ?? [];
+            $movements = $row['source'] === 'V1' ? ($row['inventoryCosts'][$productId] ?? []) : ($this->costs[$row['inventoryId'].':'.$productId] ?? []);
             $this->require($movements !== [], $row['number'].': no hay costo histórico de salida para uno de sus productos.');
             $cost = BigDecimal::zero();
             foreach ($movements as $movement) {
-                $this->require(in_array($movement->propiedad, ['PROPIO', 'CONSIGNA'], true), $row['number'].': el kardex no identifica la propiedad del inventario.');
+                $this->require(in_array($movement->propiedad, ['PROPIO', 'CONSIGNA', 'CONSIGNADO'], true), $row['number'].': el kardex no identifica la propiedad del inventario.');
                 if ($movement->propiedad === 'PROPIO') {
                     $this->require(is_numeric($movement->costo_total_mov), $row['number'].': el kardex no conserva un costo válido.');
                     $cost = $cost->plus((string) $movement->costo_total_mov);
@@ -135,8 +139,8 @@ class AccountingReportService
             $this->require(! $cost->isNegative(), $row['number'].': el costo de salida no puede ser negativo.');
             $amount = ReceiptMoney::cents((string) $cost->toScale(2, RoundingMode::HalfUp));
             if ($amount > 0) {
-                $entries[] = $this->entry(config('reports.cost_account'), 'Costo de venta (kardex)', $amount, 0);
-                $entries[] = $this->entry($product->c_inv ?? '', 'Salida de inventario', 0, $amount);
+                $entries[] = $this->entry(config('reports.cost_account'), 'Costo de venta (kardex)', $amount, 0, 1);
+                $entries[] = $this->entry($inventoryAccount, 'Salida de inventario', 0, $amount, 3);
             }
         }
 
@@ -150,6 +154,9 @@ class AccountingReportService
         $ids = [];
         $documents = [];
         foreach ($rows as $row) {
+            if ($row['source'] === 'V1') {
+                continue;
+            }
             foreach ($row['lines'] as $line) {
                 $ids[] = (int) $line->producto_id;
             }
@@ -171,10 +178,13 @@ class AccountingReportService
         }
     }
 
-    /** @return array{account: string, concept: string, debit: int, credit: int} */
-    private function entry(string $account, string $concept, int $debit, int $credit): array
+    /** @return array{account: string, concept: string, debit: int, credit: int, stage: int} */
+    private function entry(string $account, string $concept, int $debit, int $credit, ?int $stage = null): array
     {
-        return compact('account', 'concept', 'debit', 'credit');
+        $account = trim($account);
+        $stage ??= $debit > 0 ? 0 : 4;
+
+        return compact('account', 'concept', 'debit', 'credit', 'stage');
     }
 
     private function weight(mixed $value): int

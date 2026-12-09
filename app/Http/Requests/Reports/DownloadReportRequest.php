@@ -31,7 +31,7 @@ class DownloadReportRequest extends FormRequest
             'from' => ['required', 'date_format:Y-m-d', 'before_or_equal:to'],
             'to' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.now('America/El_Salvador')->toDateString()],
             'register' => ['nullable', Rule::in(['all', 'P001', 'P002', 'P003', 'P004'])],
-            'origin' => ['nullable', Rule::in(['v2'])],
+            'origin' => ['nullable', Rule::in($this->route('area') === 'libreria' ? ['v2'] : ['all', 'v1', 'v2'])],
             'status' => ['required', Rule::in(['vigentes', 'anulados', 'todos'])],
             'format' => ['required', Rule::in($this->route('area') === 'libreria' ? ['pdf'] : ['csv', 'pdf', 'xlsx'])],
             'view' => ['nullable', Rule::in($this->route('area') === 'libreria' ? ['detalle'] : ['detalle', 'partidas'])],
