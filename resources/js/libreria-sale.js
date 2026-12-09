@@ -629,6 +629,12 @@ export function createSaleWorkspace(options = {}) {
     return options.requisition ? applyRequisitionWorkspace(workspace) : workspace;
 }
 
-document.addEventListener('alpine:init', () => {
+function registerSaleWorkspace() {
     window.Alpine.data('libreriaSale', createSaleWorkspace);
-});
+}
+
+if (typeof window !== 'undefined' && window.Alpine) {
+    registerSaleWorkspace();
+} else {
+    document.addEventListener('alpine:init', registerSaleWorkspace, { once: true });
+}

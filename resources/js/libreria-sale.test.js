@@ -32,6 +32,46 @@ function client() {
     return { id: 44, name: 'Cliente seleccionado', documents: { '13': '01234567-8', '36': '0614-123456-789-0' }, department: '01', district: '7', municipality: '99', phone2: null, activity: '12345' };
 }
 
+test('a sale module loaded after Alpine replaces the old provider and enables a fully paid selected fee', async t => {
+    const previousWindow = globalThis.window;
+    const previousDocument = globalThis.document;
+    t.after(() => { globalThis.window = previousWindow; globalThis.document = previousDocument; });
+    const providers = new Map([['libreriaSale', () => ({ oldVersion: true })]]);
+    globalThis.window = { Alpine: { data: (name, factory) => providers.set(name, factory) } };
+    globalThis.document = { addEventListener() {} };
+    await import('./libreria-sale.js?after-alpine');
+    const workspace = providers.get('libreriaSale')(options);
+    workspace.tuitionChoosingStudent = false;
+    workspace.tuitionStudent = { id: '20270034' };
+    workspace.tuitionFees = [{ id: 'normal:101', month: 1, remaining: 30825, paymentAmount: '308.25', canSelect: true, product: { id: 501 } }];
+    workspace.tuitionSelectedFeeIds = ['normal:101'];
+    assert.equal(typeof workspace.validTuitionAmount, 'function');
+    assert.equal(workspace.tuitionAmountsValid, true);
+    assert.equal(workspace.tuitionSelectedTotal, 30825);
+    assert.equal(workspace.tuitionSelectedRemaining, 0);
+    const canAdd = !workspace.tuitionChoosingStudent && workspace.selectedTuitionFees.length > 0 && workspace.tuitionAmountsValid;
+    assert.equal(canAdd, true);
+    workspace.tuitionFees[0].paymentAmount = '308.26';
+    assert.equal(workspace.tuitionAmountsValid, false);
+});
+
+test('a sale module loaded before Alpine still registers when Alpine initializes', async t => {
+    const previousWindow = globalThis.window;
+    const previousDocument = globalThis.document;
+    t.after(() => { globalThis.window = previousWindow; globalThis.document = previousDocument; });
+    const providers = new Map();
+    const listeners = new Map();
+    globalThis.window = {};
+    globalThis.document = { addEventListener: (name, callback) => listeners.set(name, callback) };
+    await import('./libreria-sale.js?before-alpine');
+    assert.equal(providers.size, 0);
+    globalThis.window.Alpine = { data: (name, factory) => providers.set(name, factory) };
+    listeners.get('alpine:init')();
+    const workspace = providers.get('libreriaSale')(options);
+    assert.equal(typeof workspace.validTuitionAmount, 'function');
+    assert.equal(workspace.tuitionSelectedTotal, 0);
+});
+
 test('sales start without a selected client and use actual catalog codes', () => {
     const workspace = sale();
     assert.equal(workspace.saleCatalogs.requisition, false);
