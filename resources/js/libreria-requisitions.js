@@ -74,7 +74,7 @@ export function applyRequisitionWorkspace(workspace) {
         generationBase() {
             const data = original.generationBase.call(this);
             return {
-                ...data, document: { ...data.document, type: '01', discount: 20 }, operation: '1', observation: null, internalObservation: this.observation,
+                ...data, document: { ...data.document, type: '01', discount: 20 }, observation: null, internalObservation: this.observation,
                 items: data.items.map((line, index) => ({ ...line, discount: 0, lineKey: this.items[index].lineKey,
                     departmentId: this.items[index].internal?.department?.id || null,
                     requesterId: String(this.items[index].internal?.requester?.id || ''),

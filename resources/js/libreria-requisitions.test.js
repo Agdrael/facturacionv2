@@ -90,3 +90,23 @@ test('internal selectors restore each product selection and keep cancelled chang
     assert.deepEqual(state.internalDraft.department, department);
     assert.equal(state.items[1].internal.department, undefined);
 });
+test('requisitions preserve the selected credit operation and terms while keeping their fixed fiscal values', () => {
+    const state = requisition();
+    state.addProduct(product);
+    state.operation = '2';
+    state.installments = 4;
+    state.term = '02';
+    state.document.type = '03';
+    state.document.discount = 0;
+
+    const payload = state.generationBase();
+
+    assert.equal(payload.operation, '2');
+    assert.equal(payload.installments, 4);
+    assert.equal(payload.term, '02');
+    assert.equal(payload.document.type, '01');
+    assert.equal(payload.document.discount, 20);
+    state.newSale();
+    assert.equal(state.operation, '1');
+    assert.equal(state.document.discount, 20);
+});

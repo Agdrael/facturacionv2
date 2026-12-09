@@ -45,9 +45,13 @@ class RequisitionService
             throw ValidationException::withMessages(['items' => 'No se pueden importar solicitudes en una requisición.']);
         }
 
+        $operation = $data['operation'] ?? '1';
+        if (! in_array($operation, ['1', '2'], true)) {
+            throw ValidationException::withMessages(['operation' => 'Selecciona contado o crédito para la requisición.']);
+        }
         unset($data['internalObservation']);
 
-        return [...$data, 'client' => $this->receiver(), 'observation' => null, 'operation' => '1', 'installments' => 1,
+        return [...$data, 'client' => $this->receiver(), 'observation' => null, 'operation' => $operation, 'installments' => $operation === '2' ? $data['installments'] : 1, 'term' => $operation === '2' ? $data['term'] : null,
             'document' => ['type' => '01', 'date' => now('America/El_Salvador')->toDateString(), 'discount' => '20', 'account' => '11010101', 'thirdPartyType' => null, 'thirdPartyDocument' => null],
             'items' => array_map(fn (array $item): array => array_intersect_key($item, array_flip(['productId', 'quantity', 'netPrice', 'lineKey'])) + ['discount' => 0], $data['items'])];
     }

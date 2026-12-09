@@ -61,7 +61,6 @@ function requisitionInput(): array
 test('requisitions enforce fiscal constants and keep all internal data private with one sale', function () {
     $data = requisitionInput();
     $data['client'] = ['id' => 999, 'name' => 'Cliente manipulado'];
-    $data['operation'] = '2';
     $data['document']['type'] = '03';
     $data['document']['discount'] = 99;
     $response = $this->postJson(route('libreria.requisiciones.store'), $data)->assertCreated();
@@ -190,7 +189,7 @@ test('requisitions render the sales layout without academic imports or editable 
     }
     $operation = $xpath->query('//select[@x-model="operation"]')->item(0);
     expect($operation)->not->toBeNull();
-    expect($operation->hasAttribute('disabled'))->toBeTrue();
+    expect($operation->hasAttribute('disabled'))->toBeFalse();
     foreach ($xpath->query('//input[@x-model="document.date"]') as $date) {
         expect($date->hasAttribute('readonly'))->toBeTrue();
     }
@@ -325,4 +324,66 @@ test('an ordinary fiscal credit sale after a requisition preserves its authorize
     expect($document['resumen']['observaciones'])->toBe($input['observation']);
     expect(DB::table('libreria.requisiciones')->count())->toBe(1);
     Http::assertNothingSent();
+});
+
+test('credit requisitions retain terms initial payments CXC accounts and a unique invoice on retries', function (string $initial) {
+    DB::table('public.catalogo_contabilidad')->insert(['cuenta' => '110201010101']);
+    DB::table('libreria.clientes')->where('id', 1)->update(['credito' => true, 'cuenta_contable' => '110201010101']);
+    $data = requisitionInput();
+    $data['operation'] = '2';
+    $data['installments'] = 3;
+    $data['term'] = '01';
+    $data['payments'] = [['method' => '02', 'amount' => $initial]];
+    $this->postJson(route('libreria.requisiciones.quote'), $data)->assertOk()->assertJsonPath('total', '45.20');
+
+    $response = $this->postJson(route('libreria.requisiciones.store'), $data)->assertCreated();
+
+    $journal = DB::table('libreria.venta_dtes')->where('id', $response->json('id'))->sole();
+    $document = json_decode($journal->documento, true);
+    $this->assertDatabaseHas('libreria.ventas', ['id' => $journal->venta_id, 'tipo_documento' => '01', 'operacion' => '2', 'pagos' => 3, 'plazos' => '01']);
+    $this->assertDatabaseHas('libreria.venta_detalles', ['venta_id' => $journal->venta_id, 'cuenta_cargo' => '110201010101']);
+    expect($document['resumen']['condicionOperacion'])->toBe(2);
+    expect($document['receptor']['nombre'])->toBe(RequisitionService::RECEIVER);
+    expect($document['resumen']['observaciones'])->toBeNull();
+    expect(json_decode($journal->pagos, true))->toMatchArray(['paid' => $initial, 'change' => '0']);
+    $this->postJson(route('libreria.requisiciones.store'), $data)->assertCreated()->assertJsonPath('id', $response->json('id'));
+    $changed = $data;
+    $changed['installments'] = 4;
+    $this->postJson(route('libreria.requisiciones.store'), $changed)->assertUnprocessable()->assertJsonValidationErrors('requestKey');
+    $changed['operation'] = '1';
+    $this->postJson(route('libreria.requisiciones.store'), $changed)->assertUnprocessable()->assertJsonValidationErrors('requestKey');
+    DB::connection('dtesantacecilia')->table('public.CAT-018')->insert(['codigo' => '02', 'valores' => 'Meses']);
+    $changed = [...$data, 'term' => '02'];
+    $this->postJson(route('libreria.requisiciones.store'), $changed)->assertUnprocessable()->assertJsonValidationErrors('requestKey');
+    expect(DB::table('libreria.requisiciones')->count())->toBe(1);
+    expect(DB::table('libreria.ventas')->count())->toBe(1);
+    expect(DB::table('inv.inv_documentos')->count())->toBe(1);
+    Http::assertNothingSent();
+})->with(['without initial payment' => ['0'], 'with an initial payment' => ['10']]);
+
+test('credit requisitions still require authorization and a valid CXC account on the fixed customer', function (bool $authorized, ?string $account) {
+    DB::table('libreria.clientes')->where('id', 1)->update(['credito' => $authorized, 'cuenta_contable' => $account]);
+    $data = requisitionInput();
+    $data['operation'] = '2';
+    $data['installments'] = 3;
+    $data['term'] = '01';
+
+    $this->postJson(route('libreria.requisiciones.store'), $data)->assertUnprocessable()->assertJsonValidationErrors('operation');
+
+    expect(DB::table('libreria.ventas')->count())->toBe(0);
+    expect(DB::table('libreria.requisiciones')->count())->toBe(0);
+})->with([[false, '11010101'], [true, null]]);
+
+test('requisitions validate credit terms and reject unsupported operations before storing', function () {
+    $data = requisitionInput();
+    $data['operation'] = '2';
+    unset($data['installments'], $data['term']);
+    $this->postJson(route('libreria.requisiciones.store'), $data)->assertUnprocessable()->assertJsonValidationErrors(['installments', 'term']);
+    $data['installments'] = 2;
+    $data['term'] = '99';
+    $this->postJson(route('libreria.requisiciones.store'), $data)->assertUnprocessable()->assertJsonValidationErrors('term');
+    $data['operation'] = '3';
+    $data['term'] = '01';
+    $this->postJson(route('libreria.requisiciones.store'), $data)->assertUnprocessable()->assertJsonValidationErrors('operation');
+    expect(DB::table('libreria.ventas')->count())->toBe(0);
 });

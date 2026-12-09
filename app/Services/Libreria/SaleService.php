@@ -73,6 +73,9 @@ class SaleService
                 DB::select("SELECT pg_advisory_xact_lock(hashtext('libreria.generar_dte'), hashtext(?))", [$data['requestKey']]);
             }
             $hashData = $requisition ? ['requisition' => Arr::except($data, ['client', 'observation', 'document', 'operation', 'installments', 'term'])] : $data;
+            if ($requisition && ($data['operation'] ?? '1') === '2') {
+                $hashData['credit'] = Arr::only($data, ['operation', 'installments', 'term']);
+            }
             $hash = hash('sha256', json_encode($hashData, JSON_THROW_ON_ERROR));
             $existing = DB::table('libreria.venta_dtes')->where('request_key', $data['requestKey'])->first();
             if ($existing !== null) {

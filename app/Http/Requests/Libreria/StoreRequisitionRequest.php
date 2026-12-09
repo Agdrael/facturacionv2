@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests\Libreria;
 
+use App\Models\Dte\Cat016;
 use App\Models\Dte\Cat017;
+use App\Models\Dte\Cat018;
 use Illuminate\Validation\Rule;
 
 class StoreRequisitionRequest extends StoreSaleRequest
@@ -15,7 +17,7 @@ class StoreRequisitionRequest extends StoreSaleRequest
 
     protected function prepareForValidation(): void
     {
-        $this->merge(['document' => ['type' => '01', 'date' => now('America/El_Salvador')->toDateString(), 'discount' => 20, 'account' => '11010101'], 'operation' => '1']);
+        $this->merge(['document' => ['type' => '01', 'date' => now('America/El_Salvador')->toDateString(), 'discount' => 20, 'account' => '11010101'], 'operation' => $this->input('operation', '1')]);
     }
 
     public function rules(): array
@@ -29,6 +31,8 @@ class StoreRequisitionRequest extends StoreSaleRequest
         $quote = $this->routeIs('libreria.requisiciones.quote');
 
         return [...$rules, 'client' => ['exclude'], 'observation' => ['exclude'],
+            'operation' => ['required', 'string', Rule::in(['1', '2']), Rule::exists(Cat016::class, 'codigo')],
+            'term' => ['required_if:operation,2', 'nullable', 'string', 'max:2', Rule::exists(Cat018::class, 'codigo')],
             'cfpRequestId' => ['prohibited'], 'cfpRequestVersion' => ['prohibited'], 'registrationRequestId' => ['prohibited'], 'registrationRequestVersion' => ['prohibited'],
             'items.*' => ['array:productId,quantity,netPrice,discount,lineKey,departmentId,requesterId,authorizerId,internalObservation,tuition'],
             'items.*.tuition' => ['prohibited'], 'items.*.registrationRequestLineId' => ['prohibited'], 'items.*.cfpRequestLineId' => ['prohibited'],

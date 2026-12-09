@@ -121,7 +121,7 @@
         <div class="grid gap-5 md:grid-cols-[minmax(0,1fr)_15rem]">
             <div class="flex min-w-0 flex-col gap-5">
                 <div class="grid gap-3 sm:grid-cols-3">
-                    <div class="sm:col-span-3"><flux:select label="Operación" x-model="operation" :disabled="$requisitionMode ?? false">@foreach ($saleCatalogs['operations'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select></div>
+                    <div class="sm:col-span-3"><flux:select label="Operación" x-model="operation">@foreach ($saleCatalogs['operations'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select></div>
                     <div x-show="operation === '2'" x-cloak class="sm:col-span-1"><flux:input label="Número de pagos" type="number" min="1" step="1" x-model.number="installments" x-bind:required="operation === '2'" /></div>
                     <div x-show="operation === '2'" x-cloak class="sm:col-span-2"><flux:select label="Plazos" x-model="term">@foreach ($saleCatalogs['creditTerms'] as $option)<option value="{{ $option['codigo'] }}">{{ $option['valor'] }}</option>@endforeach</flux:select></div>
                 </div>

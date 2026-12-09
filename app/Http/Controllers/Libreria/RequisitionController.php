@@ -35,8 +35,11 @@ class RequisitionController extends Controller
             return view('libreria.historial', ['requisitionMode' => true, 'saleCatalogs' => $options, 'cashClosed' => $closed]);
         }
 
+        $catalogOptions = $catalogs->options();
+        $catalogOptions['operations'] = array_values(array_filter($catalogOptions['operations'], fn (array $option): bool => in_array($option['codigo'], ['1', '2'], true)));
+
         return view('libreria.venta', ['requisitionMode' => true, 'saleCatalogs' => [
-            ...$catalogs->options(), ...$options, 'defaultClient' => $requisitions->receiver(),
+            ...$catalogOptions, ...$options, 'defaultClient' => $requisitions->receiver(),
             'productSearchUrl' => route('libreria.requisiciones.products'),
             'packageSearchUrl' => route('libreria.requisiciones.packages'),
             'stockCheckUrl' => route('libreria.requisiciones.stock'),
