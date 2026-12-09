@@ -328,7 +328,7 @@ test('an ordinary fiscal credit sale after a requisition preserves its authorize
 
 test('credit requisitions retain terms initial payments CXC accounts and a unique invoice on retries', function (string $initial) {
     DB::table('public.catalogo_contabilidad')->insert(['cuenta' => '110204010122']);
-    DB::table('libreria.clientes')->where('id', 1)->update(['credito' => true, 'cuenta_contable' => null]);
+    DB::table('libreria.clientes')->where('id', 1)->update(['credito' => false, 'cuenta_contable' => null]);
     $data = requisitionInput();
     $data['operation'] = '2';
     $data['installments'] = 3;
@@ -342,7 +342,7 @@ test('credit requisitions retain terms initial payments CXC accounts and a uniqu
     $document = json_decode($journal->documento, true);
     $this->assertDatabaseHas('libreria.ventas', ['id' => $journal->venta_id, 'tipo_documento' => '01', 'operacion' => '2', 'pagos' => 3, 'plazos' => '01']);
     $this->assertDatabaseHas('libreria.venta_detalles', ['venta_id' => $journal->venta_id, 'cuenta_cargo' => '110204010122']);
-    $this->assertDatabaseHas('libreria.clientes', ['id' => 1, 'nombre' => 'CLIENTES VARIOS', 'cuenta_contable' => null]);
+    $this->assertDatabaseHas('libreria.clientes', ['id' => 1, 'nombre' => 'CLIENTES VARIOS', 'credito' => false, 'cuenta_contable' => null]);
     expect($document['resumen']['condicionOperacion'])->toBe(2);
     expect($document['receptor']['nombre'])->toBe(RequisitionService::RECEIVER);
     expect($document['resumen']['observaciones'])->toBeNull();
@@ -362,21 +362,21 @@ test('credit requisitions retain terms initial payments CXC accounts and a uniqu
     Http::assertNothingSent();
 })->with(['without initial payment' => ['0'], 'with an initial payment' => ['10']]);
 
-test('credit requisitions still require authorization and their default CXC account in the chart', function (bool $authorized, bool $accountExists) {
-    if ($accountExists) {
-        DB::table('public.catalogo_contabilidad')->insert(['cuenta' => '110204010122']);
-    }
+test('credit requisitions explain a missing default CXC account regardless of the default customers credit flag', function (bool $authorized) {
     DB::table('libreria.clientes')->where('id', 1)->update(['credito' => $authorized, 'cuenta_contable' => null]);
     $data = requisitionInput();
     $data['operation'] = '2';
     $data['installments'] = 3;
     $data['term'] = '01';
 
-    $this->postJson(route('libreria.requisiciones.store'), $data)->assertUnprocessable()->assertJsonValidationErrors('operation');
+    $this->postJson(route('libreria.requisiciones.store'), $data)->assertUnprocessable()->assertJsonValidationErrors('operation')
+        ->assertJsonPath('errors.operation.0', 'No existe la cuenta CXC 110204010122 en el catálogo contable. Configúrala antes de emitir una requisición al crédito.');
 
     expect(DB::table('libreria.ventas')->count())->toBe(0);
     expect(DB::table('libreria.requisiciones')->count())->toBe(0);
-})->with(['unauthorized customer' => [false, true], 'missing default CXC account' => [true, false]]);
+    expect(DB::table('libreria.venta_dtes')->count())->toBe(0);
+    Http::assertNothingSent();
+})->with(['without customer credit' => [false], 'with customer credit' => [true]]);
 
 test('requisitions validate credit terms and reject unsupported operations before storing', function () {
     $data = requisitionInput();
@@ -407,6 +407,10 @@ test('the requisition default CXC account does not replace normal customers acco
 
     $saleId = DB::table('libreria.venta_dtes')->where('id', $response->json('id'))->value('venta_id');
     $this->assertDatabaseHas('libreria.venta_detalles', ['venta_id' => $saleId, 'cuenta_cargo' => '110201010101']);
+    DB::table('libreria.clientes')->where('id', 2)->update(['credito' => false]);
+    $data['requestKey'] = (string) Str::uuid();
+    $this->postJson(route('libreria.ventas.store'), $data)->assertUnprocessable()->assertJsonValidationErrors('operation');
+    DB::table('libreria.clientes')->where('id', 2)->update(['credito' => true]);
     DB::table('libreria.clientes')->where('id', 2)->update(['cuenta_contable' => '110204010122']);
     $data['requestKey'] = (string) Str::uuid();
     $this->postJson(route('libreria.ventas.store'), $data)->assertUnprocessable()->assertJsonValidationErrors('operation');

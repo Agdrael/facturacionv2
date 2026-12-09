@@ -105,8 +105,12 @@ class SaleService
                 $debitAccount = $data['document']['account'];
                 if ($data['operation'] === '2') {
                     $debitAccount = $requisition ? RequisitionService::CREDIT_ACCOUNT : (string) $client->getAttribute('cuenta_contable');
-                    if (! $client->getAttribute('credito') || $debitAccount === '' || ! DB::table('public.catalogo_contabilidad')->where('cuenta', $debitAccount)->exists() || (! $requisition && $debitAccount === RequisitionService::CREDIT_ACCOUNT)) {
-                        throw ValidationException::withMessages(['operation' => $requisition ? 'El receptor debe tener crédito autorizado y la cuenta CXC '.RequisitionService::CREDIT_ACCOUNT.' debe existir en el catálogo contable.' : 'El cliente debe tener crédito autorizado y una cuenta contable válida.']);
+                    if ($requisition) {
+                        if (! DB::table('public.catalogo_contabilidad')->where('cuenta', $debitAccount)->exists()) {
+                            throw ValidationException::withMessages(['operation' => 'No existe la cuenta CXC '.RequisitionService::CREDIT_ACCOUNT.' en el catálogo contable. Configúrala antes de emitir una requisición al crédito.']);
+                        }
+                    } elseif (! $client->getAttribute('credito') || $debitAccount === '' || ! DB::table('public.catalogo_contabilidad')->where('cuenta', $debitAccount)->exists() || $debitAccount === RequisitionService::CREDIT_ACCOUNT) {
+                        throw ValidationException::withMessages(['operation' => 'El cliente debe tener crédito autorizado y una cuenta contable válida.']);
                     }
                 }
                 $paid = BigDecimal::of(0);
