@@ -14,6 +14,8 @@ class RequisitionService
 {
     public const RECEIVER = 'Asociacion Institucion Salesiana';
 
+    public const CREDIT_ACCOUNT = '110204010122';
+
     public function authorizeCreation(User $user): void
     {
         abort_unless($user->can('libreria.requisiciones.crear') && $user->can('libreria.ventas.crear') && $user->can('libreria.ventas.transmitir'), 403);
