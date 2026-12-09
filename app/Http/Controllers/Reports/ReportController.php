@@ -4,9 +4,11 @@ namespace App\Http\Controllers\Reports;
 
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\ResolvePuntoVentaById;
+use App\Http\Requests\Reports\DownloadInventoryReportRequest;
 use App\Http\Requests\Reports\DownloadReportRequest;
 use App\Services\Reports\AccountingReportService;
 use App\Services\Reports\DocumentReportService;
+use App\Services\Reports\InventoryReportService;
 use App\Services\Reports\ReportExportService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
@@ -19,9 +21,10 @@ class ReportController extends Controller
     {
         $area = (string) $request->route('area');
         $kinds = array_values(array_filter(['ventas', 'recibos'], fn (string $kind): bool => $request->user()->can($area.'.reportes.'.$kind)));
-        abort_if($kinds === [], 403);
+        $canInventory = $area === 'contaduria' && $request->user()->can('contaduria.productos.ver');
+        abort_if($kinds === [] && ! $canInventory, 403);
 
-        return view('reportes.index', ['area' => $area, 'kinds' => $kinds, 'register' => $points->resolve($request),
+        return view('reportes.index', ['area' => $area, 'kinds' => $kinds, 'canInventory' => $canInventory, 'register' => $points->resolve($request),
             'today' => now('America/El_Salvador')->toDateString()]);
     }
 
@@ -33,6 +36,22 @@ class ReportController extends Controller
         }
         $format = $request->validated('format');
         $filename = ($request->validated('view') === 'partidas' ? 'partidas-' : '').$report['kind'].'-'.$report['filters']['from'].'-'.$report['filters']['to'].'-'.$report['filters']['register'].'-'.$report['filters']['origin'].'.'.$format;
+
+        return $this->respond($report, $format, $filename, $export);
+    }
+
+    public function inventory(DownloadInventoryReportRequest $request, InventoryReportService $reports, ReportExportService $export): Response|StreamedResponse
+    {
+        $report = $reports->build($request->user(), $request->validated('property'));
+        $format = $request->validated('format');
+        $filename = 'InventarioCuentas_'.$report['inventory']['property'].'_'.str_replace(['-', ':', ' '], ['', '', '_'], $report['generatedAt']).'.'.$format;
+
+        return $this->respond($report, $format, $filename, $export);
+    }
+
+    /** @param array<string, mixed> $report */
+    private function respond(array $report, string $format, string $filename, ReportExportService $export): Response|StreamedResponse
+    {
         if ($format === 'pdf') {
             return response($export->pdf($report), 200, ['Content-Type' => 'application/pdf',
                 'Content-Disposition' => 'inline; filename="'.$filename.'"', 'Cache-Control' => 'private, no-store']);

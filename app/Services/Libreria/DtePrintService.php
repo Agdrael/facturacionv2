@@ -10,7 +10,7 @@ use TCPDF;
 
 class DtePrintService
 {
-    public function __construct(private SaleTicketService $tickets) {}
+    public function __construct(private SaleTicketService $tickets, private DteDiscountBreakdownService $discounts) {}
 
     /** @param array<string, mixed> $record */
     public function render(array $record): string
@@ -93,23 +93,25 @@ class DtePrintService
             $pdf->SetFont('dejavusans', '', 6.6);
         }
         $catalogs = $this->catalogs();
-        $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('identity'), true, false, true, false, '');
+        $discounts = $this->discounts->forDocument($doc);
+        $view = view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs, 'discounts' => $discounts]);
+        $pdf->writeHTML($view->fragment('identity'), true, false, true, false, '');
         $pdf->Ln(2);
         $pdf->SetFont('dejavusans', '', 6.6);
-        $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('items'), true, false, true, false, '');
+        $pdf->writeHTML($view->fragment('items'), true, false, true, false, '');
         if ($pdf->getPage() === 1 && $pdf->GetY() < 207) {
             $pdf->SetY(207);
         }
         $pdf->Ln(2);
         $pdf->SetFont('dejavusans', '', 6.6);
-        $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('summary'), false, false, true, false, '');
-        $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('responsibles'), false, false, true, false, '');
+        $pdf->writeHTML($view->fragment('summary'), false, false, true, false, '');
+        $pdf->writeHTML($view->fragment('responsibles'), false, false, true, false, '');
         if (mb_strlen((string) ($doc['resumen']['observaciones'] ?? '')) > 500) {
             $pdf->Ln(3);
             if ($pdf->GetY() + 22 > $pdf->getPageHeight() - $pdf->getBreakMargin()) {
                 $pdf->AddPage();
             }
-            $pdf->writeHTML(view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs])->fragment('observations'), true, false, true, false, '');
+            $pdf->writeHTML($view->fragment('observations'), true, false, true, false, '');
         }
 
         return $pdf->Output('', 'S');

@@ -16,6 +16,9 @@ class ReportExportService
      * @return array{headers: list<string>, rows: list<list<string|null>>, moneyColumns: list<int>} */
     public function table(array $report): array
     {
+        if (isset($report['inventory'])) {
+            return $report['inventory']['table'];
+        }
         if (isset($report['journal'])) {
             return $report['journal'];
         }
@@ -76,6 +79,11 @@ class ReportExportService
      * @param resource|string $target */
     public function xlsx(array $report, mixed $target): void
     {
+        if (isset($report['inventory'])) {
+            $this->inventoryXlsx($report, $target);
+
+            return;
+        }
         $table = $this->table($report);
         $book = new Spreadsheet;
         $book->getProperties()->setCreator('Colegio Santa Cecilia')->setTitle($report['title']);
@@ -154,8 +162,55 @@ class ReportExportService
         $pdf->SetTitle($report['title']);
         $pdf->SetFont('dejavusans', '', 7);
         $pdf->AddPage();
-        $pdf->writeHTML(view('reportes.pdf', ['report' => $report, 'export' => $this])->render(), true, false, true, false, '');
+        $pdf->writeHTML(view(isset($report['inventory']) ? 'reportes.inventario-pdf' : 'reportes.pdf', ['report' => $report, 'export' => $this])->render(), true, false, true, false, '');
 
         return $pdf->Output('', 'S');
+    }
+
+    /** @param array<string, mixed> $report
+     * @param resource|string $target */
+    private function inventoryXlsx(array $report, mixed $target): void
+    {
+        $table = $this->table($report);
+        $book = new Spreadsheet;
+        $book->getProperties()->setCreator('Colegio Santa Cecilia')->setTitle($report['title']);
+        $sheet = $book->getActiveSheet()->setTitle('Existencias');
+        $sheet->mergeCells('A1:H1')->setCellValueExplicit('A1', 'Colegio Santa Cecilia · '.$report['title'], DataType::TYPE_STRING);
+        $sheet->mergeCells('A2:H2')->setCellValueExplicit('A2', 'Bodega 1 (punto de venta) · Existencias actuales · Generado '.$report['generatedAt'].' por '.$report['generatedBy'], DataType::TYPE_STRING);
+        $sheet->mergeCells('A3:H3')->setCellValueExplicit('A3', 'Precios de costo y venta del catálogo, en USD. El precio de venta no incluye IVA.', DataType::TYPE_STRING);
+        foreach ($table['headers'] as $index => $header) {
+            $sheet->setCellValueExplicit([$index + 1, 5], $header, DataType::TYPE_STRING);
+            $sheet->getColumnDimension(Coordinate::stringFromColumnIndex($index + 1))->setWidth($index === 1 ? 48 : 22);
+        }
+        foreach ($table['rows'] as $index => $row) {
+            foreach ($row as $position => $value) {
+                if ($value !== null) {
+                    $sheet->setCellValueExplicit([$position + 1, $index + 6], $value,
+                        in_array($position, [2, 6, 7], true) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING);
+                }
+            }
+        }
+        $last = count($table['rows']) + 5;
+        $sheet->setCellValue('A'.($last + 2), 'Productos: '.count($table['rows']));
+        $sheet->setCellValueExplicit('B'.($last + 2), 'Existencia total', DataType::TYPE_STRING);
+        $sheet->setCellValueExplicit('C'.($last + 2), $report['inventory']['quantity'], DataType::TYPE_NUMERIC);
+        $sheet->getStyle('C6:C'.($last + 2))->getNumberFormat()->setFormatCode('#,##0.0000');
+        $sheet->getStyle('G6:H'.max(6, $last))->getNumberFormat()->setFormatCode('"$"#,##0.000000');
+        $sheet->getStyle('A1:H'.($last + 2))->getFont()->setName('Aptos')->setSize(10);
+        $sheet->getStyle('A1')->getFont()->setBold(true)->setSize(16);
+        $sheet->getStyle('A2:A3')->getFont()->getColor()->setARGB('FF666666');
+        $sheet->getStyle('A5:H5')->getFont()->setBold(true);
+        $sheet->getStyle('A5:H5')->getFill()->setFillType('solid')->getStartColor()->setARGB('FFFFD900');
+        $sheet->getStyle('A5:H'.max(6, $last))->getAlignment()->setWrapText(true)->setVertical('top');
+        $sheet->getRowDimension(1)->setRowHeight(30);
+        $sheet->getRowDimension(5)->setRowHeight(25);
+        $sheet->setAutoFilter('A5:H'.$last);
+        $sheet->freezePane('C6');
+        $sheet->getPageSetup()->setOrientation('landscape')->setFitToWidth(1)->setFitToHeight(0)->setRowsToRepeatAtTopByStartAndEnd(5, 5);
+        try {
+            (new Xlsx($book))->save($target);
+        } finally {
+            $book->disconnectWorksheets();
+        }
     }
 }

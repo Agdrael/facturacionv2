@@ -41,7 +41,7 @@
                         @canany(['contaduria.cuentas.ver', 'contaduria.productos.ver', 'contaduria.recibos.ver', 'contaduria.clientes.ver', 'contaduria.proveedores.ver', 'contaduria.paquetes.ver', 'contaduria.contadores.ver'])
                             <flux:sidebar.item :href="route('contaduria.workspace')" :current="request()->routeIs('contaduria.workspace')" wire:navigate>Área de trabajo</flux:sidebar.item>
                         @endcanany
-                        @canany(['contaduria.reportes.ventas', 'contaduria.reportes.recibos'])
+                        @canany(['contaduria.reportes.ventas', 'contaduria.reportes.recibos', 'contaduria.productos.ver'])
                             <flux:sidebar.item :href="route('contaduria.reportes.index')" :current="request()->routeIs('contaduria.reportes.*')" wire:navigate>Reportes</flux:sidebar.item>
                         @endcanany
                     </flux:sidebar.group>

@@ -4,6 +4,7 @@ use App\Http\Middleware\EnsureUserIsEmpleado;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Libreria\DteDiscountBreakdownService;
 use App\Services\Libreria\DteHistoryService;
 use App\Services\Libreria\DtePrintService;
 use App\Services\Libreria\SaleTicketService;
@@ -112,6 +113,86 @@ function dteHistoryFilters(array $overrides = []): array
 {
     return [...['search' => '', 'from' => '', 'to' => '', 'status' => '', 'environment' => '01', 'register' => 'all'], ...$overrides];
 }
+
+function rememberDteDiscountDetails(array $doc, array $discounts, array $prices): void
+{
+    DB::statement('CREATE TABLE libreria.venta_dtes (venta_id INTEGER, codigo_generacion TEXT, documento TEXT)');
+    DB::statement('CREATE TABLE libreria.venta_detalles (id INTEGER PRIMARY KEY, venta_id INTEGER, nombre TEXT, cantidad NUMERIC, valor_unitario NUMERIC, valor_descuento NUMERIC)');
+    DB::table('libreria.venta_dtes')->insert(['venta_id' => 1, 'codigo_generacion' => $doc['identificacion']['codigoGeneracion'], 'documento' => json_encode($doc)]);
+    foreach (array_values($doc['cuerpoDocumento']) as $index => $line) {
+        DB::table('libreria.venta_detalles')->insert(['id' => $index + 1, 'venta_id' => 1, 'nombre' => $line['descripcion'], 'cantidad' => $line['cantidad'],
+            'valor_unitario' => $prices[$index], 'valor_descuento' => $discounts[$index]]);
+    }
+}
+
+test('A4 discount breakdown includes individual and general discounts only on historically eligible products', function (string $type) {
+    $user = prepareDteHistory($this);
+    $doc = dteHistoryDocument(['type' => $type]);
+    $base = $doc['cuerpoDocumento'][0];
+    $doc['cuerpoDocumento'] = [
+        [...$base, 'numItem' => 1, 'codigo' => 'P-001', 'descripcion' => 'Producto con ambos descuentos', 'cantidad' => 2,
+            'precioUni' => $type === '01' ? 11.30 : 10, 'montoDescu' => $type === '01' ? 2.26 : 2, 'ventaGravada' => $type === '01' ? 20.34 : 18],
+        [...$base, 'numItem' => 2, 'codigo' => 'P-002', 'descripcion' => 'Producto sin descuento', 'precioUni' => $type === '01' ? 11.30 : 10],
+        [...$base, 'numItem' => 3, 'codigo' => 'P-003', 'descripcion' => 'Servicio exento con descuento general', 'cantidad' => 3, 'precioUni' => 5,
+            'ventaGravada' => 0, 'ventaExenta' => 15],
+    ];
+    $doc['resumen'] = [...$doc['resumen'], 'totalExenta' => 15, 'totalGravada' => $type === '01' ? 31.64 : 28,
+        'subTotalVentas' => $type === '01' ? 46.64 : 43, 'descuExenta' => 3, 'descuGravada' => $type === '01' ? 4.068 : 3.6,
+        'porcentajeDescuento' => 20, 'totalDescu' => $type === '01' ? 9.328 : 8.6, 'subTotal' => $type === '01' ? 39.572 : 36.4,
+        'totalIva' => $type === '01' ? 3.17 : null, 'tributos' => $type === '03' ? [['codigo' => '20', 'descripcion' => 'IVA débito fiscal', 'valor' => 3.17]] : null,
+        'montoTotalOperacion' => 39.57, 'totalPagar' => 39.57, 'totalLetras' => 'TREINTA Y NUEVE DÓLARES CON CINCUENTA Y SIETE CENTAVOS'];
+    rememberDteDiscountDetails($doc, ['5.6', '0', '3'], ['10', '10', '5']);
+    $before = $doc;
+    $result = app(DteDiscountBreakdownService::class)->forDocument($doc);
+    expect($result['lines'])->toBe([
+        ['individual' => $type === '01' ? '2.26' : '2', 'general' => $type === '01' ? '4.07' : '3.60', 'total' => $type === '01' ? '6.33' : '5.60'],
+        ['individual' => '0', 'general' => '0.00', 'total' => '0.00'],
+        ['individual' => '0', 'general' => '3.00', 'total' => '3.00'],
+    ]);
+    expect($result['unallocated'])->toBe('0.00');
+    expect($doc)->toBe($before);
+    $id = insertHistoryDte(['document' => $doc]);
+    $record = app(DteHistoryService::class)->printing($user, $id);
+    $html = view('libreria.dtes.pdf', ['doc' => $doc, 'record' => $record, 'discounts' => $result, 'printer' => app(DtePrintService::class),
+        'catalogs' => ['units' => [], 'documents' => [], 'departments' => [], 'municipalities' => []]])->fragment('items');
+    expect($html)->toContain($type === '01' ? 'General $4.07' : 'General $3.60');
+    expect($html)->toContain('General $3.00', 'ya considerada en el total a pagar');
+    if (getenv('DTE_HISTORY_PREVIEW') === '1') {
+        File::put(storage_path('framework/testing/dte-history-discounts-'.$type.'.pdf'), app(DtePrintService::class)->render($record));
+    }
+    DB::table('libreria.venta_detalles')->where('id', 1)->update(['valor_descuento' => 0]);
+    $unverified = app(DteDiscountBreakdownService::class)->forDocument($doc);
+    expect($unverified['unallocated'])->toBe($type === '01' ? '4.07' : '3.60');
+    expect($unverified['lines'][0]['general'])->toBeNull();
+    expect($unverified['lines'][1]['total'])->toBe('0.00');
+})->with(['01', '03']);
+
+test('a general discount in old fiscal documents is only assigned when its product is unambiguous', function () {
+    prepareDteHistory($this);
+    $doc = dteHistoryDocument();
+    $doc['resumen']['descuGravada'] = 2;
+    $service = app(DteDiscountBreakdownService::class);
+    $single = $service->forDocument($doc);
+    expect($single['lines'][0]['general'])->toBe('2.00');
+    $doc['cuerpoDocumento'][] = [...$doc['cuerpoDocumento'][0], 'numItem' => 2, 'codigo' => 'P-002'];
+    $ambiguous = $service->forDocument($doc);
+    expect($ambiguous['unallocated'])->toBe('2.00');
+    expect(array_column($ambiguous['lines'], 'general'))->toBe([null, null]);
+});
+
+test('discount cent allocation is deterministic and reconciles with the fiscal summary', function () {
+    prepareDteHistory($this);
+    $doc = dteHistoryDocument();
+    $base = [...$doc['cuerpoDocumento'][0], 'precioUni' => 0.05, 'ventaExenta' => 0.05, 'ventaGravada' => 0];
+    $doc['cuerpoDocumento'] = [$base, [...$base, 'numItem' => 2], [...$base, 'numItem' => 3]];
+    $doc['resumen']['descuExenta'] = '0.00999999';
+    rememberDteDiscountDetails($doc, ['0.00333333', '0.00333333', '0.00333333'], ['0.05', '0.05', '0.05']);
+    $service = app(DteDiscountBreakdownService::class);
+    $result = $service->forDocument($doc);
+    expect(array_column($result['lines'], 'general'))->toBe(['0.01', '0.00', '0.00']);
+    expect($result['unallocated'])->toBe('0.00');
+    expect($service->forDocument($doc))->toBe($result);
+});
 
 test('DTE history is a separate authorized screen and guests cannot print fiscal documents', function () {
     $this->get(route('libreria.dtes.index'))->assertRedirect(route('login'));

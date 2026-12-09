@@ -50,6 +50,8 @@ Route::middleware([
     ResolvePuntoVentaById::class,
 ])->group(function () {
     Route::livewire('dashboard', 'pages::dashboard')->name('dashboard');
+    Route::get('contaduria/reportes/inventario/descargar', [ReportController::class, 'inventory'])
+        ->middleware('can:contaduria.productos.ver')->name('contaduria.reportes.inventario');
     Route::livewire('libreria/dtes', 'pages::libreria.dtes')->middleware('can:libreria.dtes.ver')->name('libreria.dtes.index');
     Route::get('libreria/dtes/{id}/pdf', DteHistoryPrintController::class)->whereNumber('id')
         ->middleware(['can:libreria.dtes.ver', 'can:libreria.dtes.imprimir'])->name('libreria.dtes.imprimir');

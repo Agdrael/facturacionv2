@@ -58,11 +58,13 @@
         <tr nobr="true">
             <td width="4%" align="center">{{ $line['numItem'] ?? $loop->iteration }}</td><td width="12%">{{ $line['codigo'] ?? '—' }}</td><td width="26%">{!! nl2br(e($line['descripcion'])) !!}</td>
             <td width="5%" align="center">{{ $printer->quantity($line['cantidad']) }}</td><td width="8%" align="center">{{ $catalogs['units'][(string) ($line['uniMedida'] ?? '')] ?? ($line['uniMedida'] ?? '—') }}</td>
-            <td width="10%" align="right">{{ $printer->amount($line['precioUni'] ?? null, 5) }}</td><td width="9%" align="right">{{ $printer->amount($line['montoDescu'] ?? null) }}</td>
+            <td width="10%" align="right">{{ $printer->amount($line['precioUni'] ?? null, 5) }}</td>
+            <td width="9%" align="right">@php($discount = $discounts['lines'][$loop->index])<b>{{ $printer->amount($discount['total']) }}</b>@if($discount['general'] !== null && (float) $discount['general'] > 0)<br><span style="font-size:5.5pt;">Línea {{ $printer->amount($discount['individual']) }}<br>General {{ $printer->amount($discount['general']) }}</span>@endif</td>
             <td width="8%" align="right">{{ $printer->amount($line['ventaNoSuj'] ?? null) }}</td><td width="9%" align="right">{{ $printer->amount($line['ventaExenta'] ?? null) }}</td><td width="9%" align="right">{{ $printer->amount($line['ventaGravada'] ?? null) }}</td>
         </tr>
     @endforeach</tbody>
 </table>
+@if($discounts['hasGeneral'])<p style="font-size:6pt;">El descuento por producto incluye su parte del descuento general, ya considerada en el total a pagar.@if((float) $discounts['unallocated'] > 0) No se conserva un desglose verificable por producto para {{ $printer->amount($discounts['unallocated']) }} del descuento general.@endif</p>@endif
 @endfragment
 
 @fragment('summary')
