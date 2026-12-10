@@ -229,7 +229,7 @@ test('admin contador and combined roles can query P004 and all fiscal history wi
     expect(DB::getSchemaBuilder()->hasTable('libreria.ventas'))->toBeFalse();
 })->with([[['admin']], [['contador']], [['libreria', 'contador']]]);
 
-test('equivalent UUID copies are collapsed before filtering with accepted fiscal responses preferred', function () {
+test('history lists individual records and resolves equivalent UUID copies only when printing', function () {
     $user = prepareDteHistory($this);
     $document = dteHistoryDocument();
     insertHistoryDte(['document' => $document, 'pending' => true]);
@@ -238,12 +238,13 @@ test('equivalent UUID copies are collapsed before filtering with accepted fiscal
     $copy['identificacion']['codigoGeneracion'] = ' '.strtolower($copy['identificacion']['codigoGeneracion']).' ';
     insertHistoryDte(['document' => $copy]);
     $rows = app(DteHistoryService::class)->search($user, dteHistoryFilters(['status' => 'ACEPTADO']));
-    expect($rows->total())->toBe(1);
-    expect($rows->first()['id'])->toBe($accepted);
+    expect($rows->total())->toBe(2);
+    expect($rows->pluck('id')->all())->toContain($accepted);
     expect($rows->first()['uuid'])->toBe($document['identificacion']['codigoGeneracion']);
+    expect(app(DteHistoryService::class)->printing($user, $accepted)['id'])->toBe($accepted);
 });
 
-test('contradictory copies and responses are marked for review and cannot be printed', function () {
+test('history shows recorded states while printing rejects contradictory copies and responses', function () {
     $user = prepareDteHistory($this);
     $doc = dteHistoryDocument();
     $id = insertHistoryDte(['document' => $doc]);
@@ -252,7 +253,7 @@ test('contradictory copies and responses are marked for review and cannot be pri
     insertHistoryDte(['responseUuid' => (string) Str::uuid()]);
     $rows = app(DteHistoryService::class)->search($user, dteHistoryFilters());
     expect($rows->total())->toBe(3);
-    expect($rows->pluck('state')->unique()->all())->toBe(['REVISION']);
+    expect($rows->pluck('state')->unique()->all())->toBe(['ACEPTADO']);
     $this->get(route('libreria.dtes.imprimir', $id))->assertUnprocessable()->assertSee('Requiere revisión', false);
 });
 
@@ -280,19 +281,19 @@ test('a conflicting record identity blocks a previously printable document witho
     $history->refresh($user);
     $rows = $history->search($user, dteHistoryFilters());
     expect($rows->total())->toBe(2);
-    expect($rows->pluck('state')->unique()->all())->toBe(['REVISION']);
+    expect($rows->pluck('state')->unique()->all())->toBe(['ACEPTADO']);
 });
 
-test('pending rejected and mismatched documents remain visible without enabling printing', function () {
+test('pending rejected and mismatched documents remain visible and cannot pass print verification', function () {
     $user = prepareDteHistory($this);
     insertHistoryDte(['pending' => true]);
     insertHistoryDte(['responseState' => 'RECHAZADO', 'error' => 'Respuesta de prueba']);
     insertHistoryDte(['recordUuid' => (string) Str::uuid()]);
     $history = app(DteHistoryService::class);
-    foreach (['PENDIENTE', 'RECHAZADO', 'REVISION'] as $state) {
+    foreach (['PENDIENTE', 'RECHAZADO', 'ACEPTADO'] as $state) {
         $rows = $history->search($user, dteHistoryFilters(['status' => $state]));
         expect($rows->total())->toBe(1);
-        expect($rows->first()['canPrint'])->toBeFalse();
+        expect($rows->first()['canPrint'])->toBe($state === 'ACEPTADO');
         $this->get(route('libreria.dtes.imprimir', $rows->first()['id']))->assertUnprocessable();
     }
 });
@@ -325,6 +326,7 @@ test('repeated history searches reuse lightweight pages and omit fiscal bodies f
     expect($second->items())->toBe($first->items());
     expect($warm)->toHaveCount(1);
     expect(count($cold))->toBeGreaterThan(count($warm));
+    expect(count($cold))->toBeLessThanOrEqual(3);
     expect(json_encode(array_column($cold, 'bindings')))->not->toContain('FISCAL_BODY_NOT_NEEDED_BY_LIST');
 });
 
@@ -372,18 +374,18 @@ test('manual refresh and short cache expiry reveal changes to existing DTE state
     expect($history->search($user, dteHistoryFilters())->first()['state'])->toBe('ACEPTADO');
 });
 
-test('identity conflicts between legacy and complete responses remain visible across date boundaries', function () {
+test('history does not reconcile other periods and printing blocks identity conflicts across date boundaries', function () {
     $user = prepareDteHistory($this, ['admin']);
     $doc = dteHistoryDocument(['date' => '2020-05-03']);
     insertHistoryDte(['document' => $doc, 'direct' => true]);
-    insertHistoryDte(['recordUuid' => $doc['identificacion']['codigoGeneracion'], 'date' => '2026-12-09']);
+    $id = insertHistoryDte(['recordUuid' => $doc['identificacion']['codigoGeneracion'], 'date' => '2026-12-09']);
     $history = app(DteHistoryService::class);
 
     $rows = $history->search($user, dteHistoryFilters(['from' => '2026-12-01']));
 
     expect($rows->total())->toBe(1);
-    expect($rows->first()['state'])->toBe('REVISION');
-    expect($rows->first()['canPrint'])->toBeFalse();
+    expect($rows->first()['state'])->toBe('ACEPTADO');
+    $this->get(route('libreria.dtes.imprimir', $id))->assertUnprocessable();
 });
 
 test('search dates environments supported types and pagination are applied on the server', function () {

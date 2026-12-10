@@ -58,7 +58,7 @@ new class extends Component {
         <div>
             <p class="mb-1.5 text-xs text-zinc-500 dark:text-zinc-400">Librería <span class="mx-1.5">/</span> Consulta fiscal</p>
             <h1 class="text-2xl font-semibold tracking-tight">Historial de DTE</h1>
-            <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">Facturas y créditos fiscales de V1 y V2, desde las respuestas guardadas de Hacienda.</p>
+            <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">Facturas y créditos fiscales registrados, con las respuestas guardadas de Hacienda.</p>
         </div>
         <flux:button wire:click="refresh" wire:loading.attr="disabled" icon="arrow-path">Actualizar</flux:button>
     </header>
@@ -116,7 +116,7 @@ new class extends Component {
             <div class="px-5 py-12 text-center text-sm text-zinc-500">Consulta no disponible. Revisa el aviso e intenta nuevamente.</div>
         @endif
     </section>
-    <p class="text-xs leading-6 text-zinc-500 dark:text-zinc-400">Última consulta: {{ $lastConsulted ?: 'Sin completar' }} · Hora de El Salvador. Los DTE se consultan sin necesidad de una apertura de caja.</p>
+    <p class="text-xs leading-6 text-zinc-500 dark:text-zinc-400">Última consulta: {{ $lastConsulted ?: 'Sin completar' }} · Hora de El Salvador. Se muestra una fila por registro y su estado guardado. El contenido fiscal y las posibles copias se verifican al imprimir.</p>
     @if($queryError)
         <div wire:key="dte-query-error-{{ md5($queryError.microtime()) }}"><x-catalog-notice name="dte-history-error" title="Revisar la consulta" kind="error" :automatic="true">{{ $queryError }}</x-catalog-notice></div>
     @endif

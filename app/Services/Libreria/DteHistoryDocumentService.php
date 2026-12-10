@@ -29,6 +29,40 @@ class DteHistoryDocumentService
         return mb_strtoupper(trim(is_scalar($value) ? (string) $value : ''));
     }
 
+    /** @return array<string, mixed> */
+    public function summaryFromRow(stdClass $row): array
+    {
+        $reply = $this->decode($row->respuesta2 ?? null);
+        if ($reply === []) {
+            $reply = $this->decode($row->respuesta_hacienda ?? null);
+        }
+        $body = is_array($reply['body'] ?? null) ? $reply['body'] : [];
+        $document = $this->complete($body) ? $body : $this->decode($row->resultado ?? null);
+        $identity = is_array($document['identificacion'] ?? null) ? $document['identificacion'] : [];
+        $hacienda = $body['respuestaHacienda'] ?? $reply['respuestaHacienda'] ?? $reply;
+        $hacienda = is_array($hacienda) ? $hacienda : [];
+        $number = $this->normalize($identity['numeroControl'] ?? '');
+        $seal = trim((string) ($hacienda['selloRecibido'] ?? $hacienda['selloRecepcion'] ?? ''));
+        $response = $this->normalize($hacienda['estado'] ?? '');
+        $total = $document['resumen']['totalPagar'] ?? $document['resumen']['montoTotalOperacion'] ?? null;
+        $state = match (true) {
+            $identity === [] => 'REVISION',
+            (bool) ($row->invalidado ?? false) => 'ANULADO',
+            $response === 'RECHAZADO' => 'RECHAZADO',
+            trim((string) ($row->error ?? '')) !== '' || (isset($reply['status']) && $reply['status'] !== 'OK') => 'REVISION',
+            in_array($response, ['PROCESADO', 'RECIBIDO'], true) && $seal !== '' => 'ACEPTADO',
+            $response === '' && ! ($row->procesado ?? false) => 'PENDIENTE',
+            default => 'REVISION',
+        };
+
+        return ['id' => (int) $row->id, 'uuid' => $this->normalize($identity['codigoGeneracion'] ?? $row->dte_id ?? ''),
+            'number' => $number, 'date' => (string) ($identity['fecEmi'] ?? ''), 'time' => (string) ($identity['horEmi'] ?? ''),
+            'environment' => (string) ($identity['ambiente'] ?? ''), 'type' => (string) ($identity['tipoDte'] ?? ''),
+            'client' => (string) ($document['receptor']['nombre'] ?? ''),
+            'register' => preg_match('/^DTE-(01|03)-[A-Z0-9]{4}(P00[1-4])-[0-9]+$/D', $number, $matches) ? $matches[2] : '',
+            'total' => is_numeric($total) ? (string) $total : null, 'state' => $state, 'seal' => $seal];
+    }
+
     /** @param array<string, mixed> $document */
     public function complete(array $document): bool
     {

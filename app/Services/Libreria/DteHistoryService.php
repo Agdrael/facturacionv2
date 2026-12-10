@@ -51,8 +51,8 @@ class DteHistoryService
             $baseKey = $this->cacheKey($db);
             $page = max(1, $page);
             $key = $baseKey.':page:'.hash('sha256', json_encode([$data, $register, $global, $page, $revision, $cache->get($baseKey.':generation')], JSON_THROW_ON_ERROR));
-            $payload = $cache->remember($key, 30, function () use ($data, $global, $register, $revision, $page): array {
-                $query = $this->canonical($revision, $data, $register, $global)->where(fn ($q) => $q->whereIn('type', ['01', '03'])->orWhere('type', ''))
+            $payload = $cache->remember($key, 30, function () use ($db, $data, $global, $register, $revision, $page): array {
+                $query = $db->query()->fromSub($this->metadata($db, $revision, $data, $register, $global), 'documents')->where(fn ($q) => $q->whereIn('type', ['01', '03'])->orWhere('type', ''))
                     ->where(fn ($q) => $q->where('environment', $data['environment'])->when($global, fn ($q) => $q->orWhere('environment', '')));
                 if ($register !== 'all') {
                     $query->where('register', $register);
@@ -119,7 +119,7 @@ class DteHistoryService
             }
             $merged = $this->mergeCopies($copies ?: [$first])[0];
             $merged['state'] = $this->documents->state($merged);
-            $data = $this->present((object) $merged, true);
+            $data = $this->present((object) $merged, true, true);
         } catch (Throwable $error) {
             report($error);
             throw ValidationException::withMessages(['source' => 'No se pudo verificar la copia fiscal del DTE. Intenta nuevamente.']);
@@ -145,11 +145,11 @@ class DteHistoryService
 
     private function cacheKey(Connection $db): string
     {
-        return 'dte-history-summary-v4:'.hash('sha256', json_encode([$db->getConfig('host'), $db->getConfig('port'), $db->getDatabaseName()], JSON_THROW_ON_ERROR));
+        return 'dte-history-summary-v5:'.hash('sha256', json_encode([$db->getConfig('host'), $db->getConfig('port'), $db->getDatabaseName()], JSON_THROW_ON_ERROR));
     }
 
     /** @return array<string, mixed> */
-    private function present(stdClass $row, bool $canPrint): array
+    private function present(stdClass $row, bool $canPrint, bool $verified = false): array
     {
         $state = (string) $row->state;
 
@@ -157,27 +157,10 @@ class DteHistoryService
             'id' => (int) $row->id, 'uuid' => $row->uuid, 'number' => $row->number, 'date' => $row->date, 'time' => $row->time,
             'type' => $row->type, 'environment' => $row->environment, 'client' => $row->client, 'register' => $row->register,
             'total' => $row->total, 'state' => $state, 'stateLabel' => self::STATES[$state], 'seal' => $row->seal,
-            'issue' => $state === 'REVISION' ? 'Documento, identidad o respuesta de Hacienda inconsistentes. Requiere revisión antes de imprimir.' : null,
+            'issue' => $state === 'REVISION' ? ($verified ? 'Documento, identidad o respuesta de Hacienda inconsistentes. Requiere revisión antes de imprimir.' : 'El registro no conserva un estado concluyente. La comprobación fiscal se realiza al imprimir.') : null,
             'canPrint' => $canPrint && in_array($state, ['ACEPTADO', 'ANULADO'], true),
             'printUrl' => route('libreria.dtes.imprimir', (int) $row->id),
         ];
-    }
-
-    /** @param array<string, mixed> $filters */
-    private function canonical(string $revision, array $filters, string $register, bool $global): Builder
-    {
-        $db = DB::connection('dtesantacecilia');
-        $metadata = $this->metadata($db, $revision, $filters, $register, $global);
-        $problem = "NOT fiscal_valid OR record_uuid <> uuid OR (response_uuid <> '' AND response_uuid <> uuid) OR (response_environment <> '' AND response_environment <> environment)";
-        $state = "CASE WHEN ($problem) THEN 'REVISION'
-            WHEN response_state = 'RECHAZADO' THEN CASE WHEN invalidated THEN 'REVISION' ELSE 'RECHAZADO' END
-            WHEN error <> '' OR NOT reply_ok THEN 'REVISION'
-            WHEN reply_ok AND response_state IN ('PROCESADO','RECIBIDO') AND seal <> '' AND response_uuid = uuid AND response_environment = environment
-                THEN CASE WHEN invalidated THEN 'ANULADO' ELSE 'ACEPTADO' END
-            WHEN response_state = '' AND NOT invalidated AND NOT processed THEN 'PENDIENTE' ELSE 'REVISION' END";
-        $states = $db->query()->fromSub($metadata, 'metadata')->select('metadata.*')->selectRaw("$state AS state");
-
-        return $db->query()->fromSub($states, 'documents');
     }
 
     /** @param array<string, mixed> $filters */
@@ -189,116 +172,54 @@ class DteHistoryService
         $complete = $pg
             ? 'jsonb_path_exists(r.respuesta2, \'$.body ? (@.emisor.type() == "object" && @.identificacion.type() == "object" && @.resumen.type() == "object" && @.cuerpoDocumento.type() == "array" && @.cuerpoDocumento.size() > 0)\')'
             : "(json_type($body, '$.emisor') = 'object' AND json_type($body, '$.identificacion') = 'object' AND json_type($body, '$.resumen') = 'object' AND json_type($body, '$.cuerpoDocumento') = 'array' AND json_array_length($body, '$.cuerpoDocumento') > 0)";
-        $sourceUuid = 'UPPER(TRIM(COALESCE(NULLIF('.$this->jsonValue($pg, $body, 'identificacion.codigoGeneracion', true).", ''), r.dte_id, '')))";
-        $exceptions = Cache::store(config('libreria.dte_history_cache_store', 'file'))->remember($this->cacheKey($db).':'.$revision, 30, function () use ($db, $pg, $complete, $sourceUuid): array {
-            $duplicateUuids = $db->table('public.dte_json as r')->selectRaw("$sourceUuid AS uuid")
-                ->whereRaw("$sourceUuid <> ''")->groupByRaw($sourceUuid)->havingRaw('COUNT(*) > 1')->pluck('uuid')->all();
-            $recordDuplicates = $db->table('public.dte_json as r')->selectRaw('UPPER(TRIM(dte_id)) AS uuid')
-                ->whereNotNull('dte_id')->groupByRaw('UPPER(TRIM(dte_id))')->havingRaw('COUNT(*) > 1')->pluck('uuid')->all();
-            $duplicateUuids = array_values(array_unique([...$duplicateUuids, ...$recordDuplicates]));
-            $fallbackRows = [];
-            $completeIds = [];
-            $fallbackQuery = $db->table('public.dte_json as r')->select('r.*')
-                ->selectRaw('COALESCE('.$complete.', '.($pg ? 'FALSE' : '0').') AS listing_complete')
-                ->where(function ($q) use ($complete, $pg, $sourceUuid, $duplicateUuids): void {
-                    $q->whereRaw("NOT COALESCE($complete, ".($pg ? 'FALSE' : '0').')');
-                    foreach (array_chunk($duplicateUuids, 500) as $uuids) {
-                        $q->orWhereIn(DB::raw($sourceUuid), $uuids)->orWhereIn(DB::raw('UPPER(TRIM(r.dte_id))'), $uuids);
-                    }
-                });
-            foreach ($fallbackQuery->orderBy('r.id')->lazyById(250, 'r.id', 'id') as $row) {
-                $fallbackRows[$row->id] = $this->listingRow($row);
-                if ($row->listing_complete) {
-                    $completeIds[] = $row->id;
-                }
+        $fallback = Cache::store(config('libreria.dte_history_cache_store', 'file'))->remember($this->cacheKey($db).':'.$revision, 30, function () use ($db, $pg, $complete): array {
+            $rows = [];
+            foreach ($db->table('public.dte_json as r')->whereRaw("NOT COALESCE($complete, ".($pg ? 'FALSE' : '0').')')->lazyById(250, 'r.id', 'id') as $row) {
+                $rows[] = $this->documents->summaryFromRow($row);
             }
-            $mismatched = array_filter($fallbackRows, fn ($row): bool => $row['uuid'] !== $row['record_uuid']);
-            $uuids = array_values(array_unique(array_filter([...array_column($mismatched, 'uuid'), ...array_column($mismatched, 'record_uuid')])));
-            foreach (array_chunk($uuids, 500) as $chunk) {
-                foreach ($db->table('public.dte_json as r')->whereRaw($complete)->where(fn ($q) => $q->whereIn(DB::raw($sourceUuid), $chunk)->orWhereIn(DB::raw('UPPER(TRIM(r.dte_id))'), $chunk))->lazyById(250, 'r.id', 'id') as $row) {
-                    if (! isset($fallbackRows[$row->id])) {
-                        $fallbackRows[$row->id] = $this->listingRow($row);
-                        $completeIds[] = $row->id;
-                    }
-                }
-            }
-            $duplicateIds = [];
-            foreach ($this->identityGroups(array_values($fallbackRows)) as $group) {
-                if (count($group) > 1) {
-                    array_push($duplicateIds, ...array_column($group, 'id'));
-                }
-            }
-            foreach (array_chunk($duplicateIds, 250) as $ids) {
-                foreach ($db->table('public.dte_json')->whereIn('id', $ids)->get() as $row) {
-                    $fallbackRows[$row->id]['fiscal'] = $this->documents->fromRow($row)['fiscal'];
-                }
-            }
-            $rows = array_map(function (array $row): array {
-                unset($row['fiscal']);
 
-                return $row;
-            }, $this->mergeCopies(array_values($fallbackRows)));
-
-            return ['rows' => $rows, 'ids' => $completeIds];
+            return $rows;
         });
-        $fallback = array_values(array_filter($exceptions['rows'], fn (array $row): bool => $this->inScope($row, $filters, $register, $global)));
-        $uuid = $this->upperExpression($this->jsonText($pg, $body, 'identificacion.codigoGeneracion'));
+        $fallback = array_values(array_filter($fallback, fn (array $row): bool => $this->inScope($row, $filters, $register, $global)));
         $number = $this->upperExpression($this->jsonText($pg, $body, 'identificacion.numeroControl'));
-        $environment = $this->jsonText($pg, $body, 'identificacion.ambiente');
-        $type = $this->jsonText($pg, $body, 'identificacion.tipoDte');
+        $response = $this->upperExpression($this->responseField($pg, $reply, 'estado'));
+        $seal = 'TRIM(COALESCE(NULLIF('.$this->responseField($pg, $reply, 'selloRecibido').", ''), ".$this->responseField($pg, $reply, 'selloRecepcion').'))';
         $total = 'COALESCE(NULLIF('.$this->jsonText($pg, $body, 'resumen.totalPagar').", ''), NULLIF(".$this->jsonText($pg, $body, 'resumen.montoTotalOperacion').", ''))";
-        $numberRegex = '^DTE-(01|03)-[A-Z0-9]{4}(P00[1-4])-[0-9]+$';
-        $uuidRegex = '^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$';
-        $register = 'CASE WHEN '.$this->matchesExpression($pg, $number, $numberRegex)." THEN SUBSTR($number, 12, 4) ELSE '' END";
+        $state = 'CASE WHEN COALESCE(r.invalidado, '.($pg ? 'FALSE' : '0').") THEN 'ANULADO'
+            WHEN $response = 'RECHAZADO' THEN 'RECHAZADO'
+            WHEN TRIM(COALESCE(r.error, '')) <> '' OR COALESCE(".$this->jsonValue($pg, $reply, 'status', true).", 'OK') <> 'OK' THEN 'REVISION'
+            WHEN $response IN ('PROCESADO','RECIBIDO') AND $seal <> '' THEN 'ACEPTADO'
+            WHEN $response = '' AND NOT COALESCE(r.procesado, ".($pg ? 'FALSE' : '0').") THEN 'PENDIENTE' ELSE 'REVISION' END";
         $expressions = [
-            'id' => 'r.id', 'uuid' => $uuid, 'number' => $number, 'date' => $this->jsonText($pg, $body, 'identificacion.fecEmi'), 'time' => $this->jsonText($pg, $body, 'identificacion.horEmi'),
-            'environment' => $environment, 'type' => $type, 'client' => $this->jsonText($pg, $body, 'receptor.nombre'), 'register' => $register, 'total' => $total,
-            'record_uuid' => $this->upperExpression("COALESCE(r.dte_id, '')"), 'response_uuid' => $this->upperExpression($this->responseField($pg, $reply, 'codigoGeneracion')),
-            'response_environment' => $this->responseField($pg, $reply, 'ambiente'), 'response_state' => $this->upperExpression($this->responseField($pg, $reply, 'estado')),
-            'reply_ok' => '('.$this->jsonValue($pg, $reply, 'status', true).' IS NULL OR '.$this->jsonValue($pg, $reply, 'status', true)." = 'OK')",
-            'seal' => 'TRIM(COALESCE(NULLIF('.$this->responseField($pg, $reply, 'selloRecibido').", ''), ".$this->responseField($pg, $reply, 'selloRecepcion').'))',
-            'processed' => 'COALESCE(r.procesado, '.($pg ? 'FALSE' : '0').')',
-            'invalidated' => 'COALESCE(r.invalidado, '.($pg ? 'FALSE' : '0').')', 'error' => "TRIM(COALESCE(r.error, ''))",
-            'fiscal_valid' => '('.$this->matchesExpression($pg, $uuid, $uuidRegex)." AND $register <> '' AND $type IN ('01','03') AND SUBSTR($number,5,2) = $type AND $environment IN ('00','01') AND ".$this->matchesExpression($pg, "COALESCE($total, '')", '^[0-9]+([.][0-9]+)?$').' AND '.$this->matchesExpression($pg, $this->jsonText($pg, $body, 'identificacion.fecEmi'), DteHistoryDocumentService::DATE_PATTERN).' AND '.$this->matchesExpression($pg, $this->jsonText($pg, $body, 'identificacion.horEmi'), DteHistoryDocumentService::TIME_PATTERN).')',
+            'id' => 'r.id', 'uuid' => $this->upperExpression($this->jsonText($pg, $body, 'identificacion.codigoGeneracion')),
+            'number' => $number, 'date' => $this->jsonText($pg, $body, 'identificacion.fecEmi'), 'time' => $this->jsonText($pg, $body, 'identificacion.horEmi'),
+            'environment' => $this->jsonText($pg, $body, 'identificacion.ambiente'), 'type' => $this->jsonText($pg, $body, 'identificacion.tipoDte'),
+            'client' => $this->jsonText($pg, $body, 'receptor.nombre'),
+            'register' => 'CASE WHEN '.$this->matchesExpression($pg, $number, '^DTE-(01|03)-[A-Z0-9]{4}(P00[1-4])-[0-9]+$')." THEN SUBSTR($number, 12, 4) ELSE '' END",
+            'total' => $total, 'state' => $state, 'seal' => $seal,
         ];
         $query = $db->table('public.dte_json as r')->whereRaw($complete);
-        foreach (array_chunk($exceptions['ids'], 500) as $ids) {
-            $query->whereNotIn('r.id', $ids);
-        }
         foreach ($expressions as $key => $expression) {
-            $query->selectRaw($expression.' AS '.('"'.$key.'"'));
+            $query->selectRaw($expression.' AS "'.$key.'"');
         }
         if ($fallback !== []) {
             $encoded = json_encode($fallback, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
             if ($pg) {
                 $columns = [];
                 foreach (array_keys($expressions) as $key) {
-                    $type = match ($key) {
-                        'id' => 'bigint', 'reply_ok', 'invalidated', 'processed', 'fiscal_valid' => 'boolean', default => 'text'
-                    };
-                    $columns[] = '"'.$key.'" '.$type;
+                    $columns[] = '"'.$key.'" '.($key === 'id' ? 'bigint' : 'text');
                 }
                 $extra = $db->query()->fromRaw('jsonb_to_recordset(CAST(? AS jsonb)) AS f('.implode(', ', $columns).')', [$encoded])->select('f.*');
             } else {
                 $extra = $db->query()->fromRaw('json_each(?) AS f', [$encoded]);
                 foreach (array_keys($expressions) as $key) {
-                    $extra->selectRaw("json_extract(f.value, '$.$key') AS ".('"'.$key.'"'));
+                    $extra->selectRaw("json_extract(f.value, '$.$key') AS ".'"'.$key.'"');
                 }
             }
             $query->unionAll($extra);
         }
 
         return $query;
-    }
-
-    /** @return array<string, mixed> */
-    private function listingRow(stdClass $row): array
-    {
-        $data = $this->documents->fromRow($row);
-        unset($data['document'], $data['issue']);
-        $data['fiscal'] = null;
-
-        return $data;
     }
 
     /** @param array<string, mixed> $row
