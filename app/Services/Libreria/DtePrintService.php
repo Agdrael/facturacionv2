@@ -30,8 +30,6 @@ class DtePrintService
         {
             public string $reference = '';
 
-            public string $brandImage = '';
-
             public string $stateMark = '';
 
             public function Header(): void
@@ -53,7 +51,6 @@ class DtePrintService
                 $this->SetY(-15);
                 $this->SetDrawColor(180, 180, 180);
                 $this->Line(8, $this->GetY(), 202, $this->GetY());
-                $this->Image('@'.$this->brandImage, 9, $this->GetY() + 3, 34, 0, 'JPEG');
                 $this->SetFont('dejavusans', '', 7);
                 $this->SetTextColor(90, 90, 90);
                 $this->SetXY(155, $this->GetY() + 2);
@@ -61,7 +58,6 @@ class DtePrintService
             }
         };
         $pdf->reference = $record['number'];
-        $pdf->brandImage = $logos['brand'];
         $pdf->stateMark = implode(' · ', array_filter([$record['state'] === 'ANULADO' ? 'ANULADO' : null, $record['environment'] === '00' ? 'AMBIENTE DE PRUEBAS' : null]));
         $pdf->SetCreator('Facturación · Colegio Santa Cecilia');
         $pdf->SetTitle($record['number']);
@@ -79,6 +75,7 @@ class DtePrintService
         $pdf->SetFont('dejavusans', '', 9);
         $pdf->Cell(194, 5, $record['type'] === '03' ? 'Comprobante de crédito fiscal' : 'Factura', 0, 1, 'C');
         $pdf->Image('@'.$logos['left'], 9, 23, 65, 0, 'JPEG');
+        $pdf->Image('@'.$logos['brand'], 11, 50, 62, 0, 'JPEG');
         $pdf->Image('@'.$logos['right'], 172, 24, 27, 0, 'JPEG');
         $pdf->write2DBarcode($this->tickets->consultationUrl($doc), 'QRCODE,H', 90, 25, 28, 28,
             ['padding' => 'auto', 'fgcolor' => [0, 0, 0], 'bgcolor' => [255, 255, 255]], 'N');
