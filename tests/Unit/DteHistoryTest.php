@@ -305,6 +305,87 @@ test('a fresh print request immediately respects an invalidation even when the l
     expect(app(DteHistoryService::class)->printing($user, $id)['state'])->toBe('ANULADO');
 });
 
+test('repeated history searches reuse lightweight pages and omit fiscal bodies from the SQL fallback payload', function () {
+    $user = prepareDteHistory($this);
+    $doc = dteHistoryDocument();
+    $doc['cuerpoDocumento'][0]['descripcion'] = str_repeat('FISCAL_BODY_NOT_NEEDED_BY_LIST ', 100);
+    insertHistoryDte(['document' => $doc, 'direct' => true]);
+    $db = DB::connection('dtesantacecilia');
+    $db->enableQueryLog();
+    $history = app(DteHistoryService::class);
+
+    $first = $history->search($user, dteHistoryFilters());
+    $cold = $db->getQueryLog();
+    $db->flushQueryLog();
+    $second = $history->search($user, dteHistoryFilters());
+    $warm = $db->getQueryLog();
+    $db->disableQueryLog();
+
+    expect($first->total())->toBe(1);
+    expect($second->items())->toBe($first->items());
+    expect($warm)->toHaveCount(1);
+    expect(count($cold))->toBeGreaterThan(count($warm));
+    expect(json_encode(array_column($cold, 'bindings')))->not->toContain('FISCAL_BODY_NOT_NEEDED_BY_LIST');
+});
+
+test('cached pages detect new documents and respect printing permissions on every request', function () {
+    $user = prepareDteHistory($this);
+    insertHistoryDte();
+    $history = app(DteHistoryService::class);
+    expect($history->search($user, dteHistoryFilters())->total())->toBe(1);
+    insertHistoryDte();
+    expect($history->search($user, dteHistoryFilters())->total())->toBe(2);
+    Role::query()->where('code', 'libreria')->sole()->permissions()->detach(Permission::query()->where('code', 'libreria.dtes.imprimir')->value('id'));
+
+    $rows = $history->search($user, dteHistoryFilters());
+
+    expect($rows->pluck('canPrint')->unique()->all())->toBe([false]);
+});
+
+test('file cache stores history pages as plain data compatible with secure serialization', function () {
+    $user = prepareDteHistory($this);
+    insertHistoryDte();
+    config(['libreria.dte_history_cache_store' => 'dte_history_file_test',
+        'cache.stores.dte_history_file_test' => ['driver' => 'file', 'path' => storage_path('framework/testing/dte-history-cache-'.Str::uuid())]]);
+    $history = app(DteHistoryService::class);
+
+    $first = $history->search($user, dteHistoryFilters());
+    $cached = $history->search($user, dteHistoryFilters());
+
+    expect($cached->items())->toBe($first->items());
+    expect($cached->first()['canPrint'])->toBeTrue();
+});
+
+test('manual refresh and short cache expiry reveal changes to existing DTE states', function () {
+    $user = prepareDteHistory($this);
+    $id = insertHistoryDte(['direct' => true]);
+    $history = app(DteHistoryService::class);
+    expect($history->search($user, dteHistoryFilters())->first()['state'])->toBe('ACEPTADO');
+    DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->update(['invalidado' => true]);
+    expect($history->search($user, dteHistoryFilters())->first()['state'])->toBe('ACEPTADO');
+
+    $history->refresh($user);
+
+    expect($history->search($user, dteHistoryFilters())->first()['state'])->toBe('ANULADO');
+    DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->update(['invalidado' => false]);
+    $this->travel(31)->seconds();
+    expect($history->search($user, dteHistoryFilters())->first()['state'])->toBe('ACEPTADO');
+});
+
+test('identity conflicts between legacy and complete responses remain visible across date boundaries', function () {
+    $user = prepareDteHistory($this, ['admin']);
+    $doc = dteHistoryDocument(['date' => '2020-05-03']);
+    insertHistoryDte(['document' => $doc, 'direct' => true]);
+    insertHistoryDte(['recordUuid' => $doc['identificacion']['codigoGeneracion'], 'date' => '2026-12-09']);
+    $history = app(DteHistoryService::class);
+
+    $rows = $history->search($user, dteHistoryFilters(['from' => '2026-12-01']));
+
+    expect($rows->total())->toBe(1);
+    expect($rows->first()['state'])->toBe('REVISION');
+    expect($rows->first()['canPrint'])->toBeFalse();
+});
+
 test('search dates environments supported types and pagination are applied on the server', function () {
     $user = prepareDteHistory($this);
     foreach (range(1, 27) as $number) {
@@ -318,6 +399,9 @@ test('search dates environments supported types and pagination are applied on th
     expect($first->total())->toBe(28);
     expect($first->count())->toBe(25);
     expect($history->search($user, dteHistoryFilters(), 2)->count())->toBe(3);
+    $outside = $history->search($user, dteHistoryFilters(), 3);
+    expect($outside->count())->toBe(0);
+    expect($outside->total())->toBe(28);
     expect($history->search($user, dteHistoryFilters(['search' => 'JOSE NUNEZ']))->pluck('id')->all())->toBe([$old]);
     expect($history->search($user, dteHistoryFilters(['from' => '2026-12-01', 'to' => '2026-12-09']))->total())->toBe(27);
     expect($history->search($user, dteHistoryFilters(['environment' => '00']))->total())->toBe(1);

@@ -69,7 +69,7 @@ new class extends Component {
             <span class="rounded-lg border border-white/15 px-3 py-1.5 text-xs">PDF A4 <span class="mx-1 text-white/30">/</span> 01 · 03</span>
         </div>
         <form wire:submit="applyFilters" class="grid items-end gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
-            <div class="sm:col-span-2"><flux:input label="Buscar documento o cliente" wire:model.live.debounce.400ms="search" icon="magnifying-glass" placeholder="Número de DTE, UUID o nombre del cliente" maxlength="150" /></div>
+            <div class="sm:col-span-2"><flux:input label="Buscar documento o cliente" wire:model="search" icon="magnifying-glass" placeholder="Número de DTE, UUID o cliente; Enter para buscar" maxlength="150" /></div>
             <flux:input label="Desde" type="date" wire:model="from" />
             <flux:input label="Hasta" type="date" wire:model="to" />
             <x-catalog-select name="dte-environment" label="Ambiente" wire-model="environment" :value="$environment" :required="true" :options="[['value' => '01', 'label' => 'Producción · 01'], ['value' => '00', 'label' => 'Pruebas · 00']]" />

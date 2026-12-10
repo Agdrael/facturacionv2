@@ -15,49 +15,51 @@
                     <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
                         {{ __('Inicio') }}
                     </flux:sidebar.item>
-                    @canany(['libreria.ventas.ver', 'libreria.dtes.ver', 'libreria.cajas.ver', 'libreria.recibos.ver', 'libreria.requisiciones.ver', 'libreria.reportes.ventas', 'libreria.reportes.recibos'])
-                    <flux:sidebar.group heading="Librería" icon="book-open" expandable :expanded="request()->routeIs('libreria.*')">
-                        @can('libreria.ventas.ver')
-                            <flux:sidebar.item :href="route('libreria.venta')" :current="request()->routeIs('libreria.venta')" wire:navigate>Venta</flux:sidebar.item>
-                        @endcan
-                        @can('libreria.dtes.ver')<flux:sidebar.item :href="route('libreria.dtes.index')" :current="request()->routeIs('libreria.dtes.*')" wire:navigate>Historial de DTE</flux:sidebar.item>@endcan
-                        @can('libreria.cajas.ver')
-                            <flux:sidebar.item :href="route('libreria.cajas.index')" :current="request()->routeIs('libreria.cajas.*', 'libreria.arqueos.*')" wire:navigate>Caja y arqueos</flux:sidebar.item>
-                        @endcan
-                        @if (config('receipts.enabled'))
-                            @can('libreria.recibos.ver')<flux:sidebar.item :href="route('libreria.recibos.index')" :current="request()->routeIs('libreria.recibos.*')" wire:navigate>Recibos</flux:sidebar.item>@endcan
-                        @can('libreria.requisiciones.ver')<flux:sidebar.item :href="route('libreria.requisiciones.index')" :current="request()->routeIs('libreria.requisiciones.*')" wire:navigate>Requisiciones</flux:sidebar.item>@endcan
-                        @endif
-                        @canany(['libreria.reportes.ventas', 'libreria.reportes.recibos'])
-                            <flux:sidebar.item :href="route('libreria.reportes.index')" :current="request()->routeIs('libreria.reportes.*')" wire:navigate>Reportes</flux:sidebar.item>
-                        @endcanany
-                    </flux:sidebar.group>
-                    @endcanany
+                    <x-admin-sidebar />
+                    @can('cfp.solicitudes.ver')
+                        <flux:sidebar.group heading="CFP" icon="academic-cap" expandable :expanded="request()->routeIs('cfp.*')">
+                            <flux:sidebar.item :href="route('cfp.solicitudes')" :current="request()->routeIs('cfp.*')" wire:navigate>Solicitudes</flux:sidebar.item>
+                        </flux:sidebar.group>
+                    @endcan
                     @canany([...array_values(array_filter(array_keys(config('permissions.catalog')), fn ($code) => str_starts_with($code, 'contaduria.') && str_ends_with($code, '.ver'))), 'contaduria.reportes.ventas', 'contaduria.reportes.recibos'])
-<flux:sidebar.group heading="Contaduría" icon="calculator" expandable :expanded="request()->routeIs('contaduria.*')">
-                        @canany(array_values(array_filter(array_keys(config('permissions.catalog')), fn ($code) => str_starts_with($code, 'contaduria.') && str_ends_with($code, '.ver'))))
-                            <flux:sidebar.item :href="route('contaduria.catalogos')" :current="request()->routeIs('contaduria.catalogos*', 'contaduria.contadores.*')" wire:navigate>Catálogos</flux:sidebar.item>
-                        @endcanany
-                        @canany(['contaduria.cuentas.ver', 'contaduria.productos.ver', 'contaduria.recibos.ver', 'contaduria.clientes.ver', 'contaduria.proveedores.ver', 'contaduria.paquetes.ver', 'contaduria.contadores.ver'])
-                            <flux:sidebar.item :href="route('contaduria.workspace')" :current="request()->routeIs('contaduria.workspace')" wire:navigate>Área de trabajo</flux:sidebar.item>
-                        @endcanany
-                        @canany(['contaduria.reportes.ventas', 'contaduria.reportes.recibos', 'contaduria.productos.ver'])
-                            <flux:sidebar.item :href="route('contaduria.reportes.index')" :current="request()->routeIs('contaduria.reportes.*')" wire:navigate>Reportes</flux:sidebar.item>
-                        @endcanany
-                    </flux:sidebar.group>
-@endcanany
+                        <flux:sidebar.group heading="Contaduría" icon="calculator" expandable :expanded="request()->routeIs('contaduria.*')">
+                            @canany(['contaduria.cuentas.ver', 'contaduria.productos.ver', 'contaduria.recibos.ver', 'contaduria.clientes.ver', 'contaduria.proveedores.ver', 'contaduria.paquetes.ver', 'contaduria.contadores.ver'])
+                                <flux:sidebar.item :href="route('contaduria.workspace')" :current="request()->routeIs('contaduria.workspace')" wire:navigate>Área de trabajo</flux:sidebar.item>
+                            @endcanany
+                            @canany(array_values(array_filter(array_keys(config('permissions.catalog')), fn ($code) => str_starts_with($code, 'contaduria.') && str_ends_with($code, '.ver'))))
+                                <flux:sidebar.item :href="route('contaduria.catalogos')" :current="request()->routeIs('contaduria.catalogos*', 'contaduria.contadores.*')" wire:navigate>Catálogos</flux:sidebar.item>
+                            @endcanany
+                            @canany(['contaduria.reportes.ventas', 'contaduria.reportes.recibos', 'contaduria.productos.ver'])
+                                <flux:sidebar.item :href="route('contaduria.reportes.index')" :current="request()->routeIs('contaduria.reportes.*')" wire:navigate>Reportes</flux:sidebar.item>
+                            @endcanany
+                        </flux:sidebar.group>
+                    @endcanany
+                    @canany(['libreria.ventas.ver', 'libreria.dtes.ver', 'libreria.cajas.ver', 'libreria.recibos.ver', 'libreria.requisiciones.ver', 'libreria.reportes.ventas', 'libreria.reportes.recibos'])
+                        <flux:sidebar.group heading="Librería" icon="book-open" expandable :expanded="request()->routeIs('libreria.*')">
+                            @can('libreria.cajas.ver')
+                                <flux:sidebar.item :href="route('libreria.cajas.index')" :current="request()->routeIs('libreria.cajas.*', 'libreria.arqueos.*')" wire:navigate>Caja y arqueos</flux:sidebar.item>
+                            @endcan
+                            @can('libreria.dtes.ver')<flux:sidebar.item :href="route('libreria.dtes.index')" :current="request()->routeIs('libreria.dtes.*')" wire:navigate>Historial de DTE</flux:sidebar.item>@endcan
+                            @if (config('receipts.enabled'))
+                                @can('libreria.recibos.ver')<flux:sidebar.item :href="route('libreria.recibos.index')" :current="request()->routeIs('libreria.recibos.*')" wire:navigate>Recibos</flux:sidebar.item>@endcan
+                            @endif
+                            @canany(['libreria.reportes.ventas', 'libreria.reportes.recibos'])
+                                <flux:sidebar.item :href="route('libreria.reportes.index')" :current="request()->routeIs('libreria.reportes.*')" wire:navigate>Reportes</flux:sidebar.item>
+                            @endcanany
+                            @if (config('receipts.enabled'))
+                                @can('libreria.requisiciones.ver')<flux:sidebar.item :href="route('libreria.requisiciones.index')" :current="request()->routeIs('libreria.requisiciones.*')" wire:navigate>Requisiciones</flux:sidebar.item>@endcan
+                            @endif
+                            @can('libreria.ventas.ver')
+                                <flux:sidebar.item :href="route('libreria.venta')" :current="request()->routeIs('libreria.venta')" wire:navigate>Venta</flux:sidebar.item>
+                            @endcan
+                        </flux:sidebar.group>
+                    @endcanany
+                    @can('registro.solicitudes.ver')
+                        <flux:sidebar.group heading="Registro académico" icon="academic-cap" expandable :expanded="request()->routeIs('registro.*')">
+                            <flux:sidebar.item :href="route('registro.solicitudes')" :current="request()->routeIs('registro.*')" wire:navigate>Solicitudes</flux:sidebar.item>
+                        </flux:sidebar.group>
+                    @endcan
                 </flux:sidebar.group>
-                <x-admin-sidebar />
-                @can('registro.solicitudes.ver')
-                    <flux:sidebar.group heading="Registro académico" icon="academic-cap" expandable :expanded="request()->routeIs('registro.*')">
-                        <flux:sidebar.item :href="route('registro.solicitudes')" :current="request()->routeIs('registro.*')" wire:navigate>Solicitudes</flux:sidebar.item>
-                    </flux:sidebar.group>
-                @endcan
-                @can('cfp.solicitudes.ver')
-                    <flux:sidebar.group heading="CFP" icon="academic-cap" expandable :expanded="request()->routeIs('cfp.*')">
-                        <flux:sidebar.item :href="route('cfp.solicitudes')" :current="request()->routeIs('cfp.*')" wire:navigate>Solicitudes</flux:sidebar.item>
-                    </flux:sidebar.group>
-                @endcan
             </flux:sidebar.nav>
 
             <flux:spacer />

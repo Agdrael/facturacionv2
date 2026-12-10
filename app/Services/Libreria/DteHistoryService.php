@@ -45,31 +45,44 @@ class DteHistoryService
         $register = $global ? ($data['register'] ?? 'all') : $this->points->resolve(request());
 
         try {
-            $query = $this->canonical()->where(fn ($q) => $q->whereIn('type', ['01', '03'])->orWhere('type', ''))
-                ->where(fn ($q) => $q->where('environment', $data['environment'])->when($global, fn ($q) => $q->orWhere('environment', '')));
-            if ($register !== 'all') {
-                $query->where('register', $register);
-            }
-            foreach (['from' => '>=', 'to' => '<='] as $key => $operator) {
-                if (! empty($data[$key])) {
-                    $query->where(fn ($q) => $q->where('date', $operator, $data[$key])->when($global, fn ($q) => $q->orWhere('date', '')));
+            $db = DB::connection('dtesantacecilia');
+            $revision = (string) ($db->table('public.dte_json')->max('id') ?? 0);
+            $cache = Cache::store(config('libreria.dte_history_cache_store', 'file'));
+            $baseKey = $this->cacheKey($db);
+            $page = max(1, $page);
+            $key = $baseKey.':page:'.hash('sha256', json_encode([$data, $register, $global, $page, $revision, $cache->get($baseKey.':generation')], JSON_THROW_ON_ERROR));
+            $payload = $cache->remember($key, 30, function () use ($data, $global, $register, $revision, $page): array {
+                $query = $this->canonical($revision, $data, $register, $global)->where(fn ($q) => $q->whereIn('type', ['01', '03'])->orWhere('type', ''))
+                    ->where(fn ($q) => $q->where('environment', $data['environment'])->when($global, fn ($q) => $q->orWhere('environment', '')));
+                if ($register !== 'all') {
+                    $query->where('register', $register);
                 }
-            }
-            if (! empty($data['status'])) {
-                $query->where('state', $data['status']);
-            }
-            if (filled($data['search'] ?? null)) {
-                $term = '%'.$this->normalizeSearch($data['search']).'%';
-                $query->where(function ($q) use ($term): void {
-                    foreach (['number', 'uuid', 'client'] as $column) {
-                        $q->orWhereRaw($this->searchExpression($column).' LIKE ?', [$term]);
+                foreach (['from' => '>=', 'to' => '<='] as $key => $operator) {
+                    if (! empty($data[$key])) {
+                        $query->where(fn ($q) => $q->where('date', $operator, $data[$key])->when($global, fn ($q) => $q->orWhere('date', '')));
                     }
-                });
-            }
-            $result = $query->orderByDesc('date')->orderByDesc('time')->orderByDesc('id')->paginate(25, ['*'], 'dtesPage', max(1, $page));
+                }
+                if (! empty($data['status'])) {
+                    $query->where('state', $data['status']);
+                }
+                if (filled($data['search'] ?? null)) {
+                    $term = '%'.$this->normalizeSearch($data['search']).'%';
+                    $query->where(function ($q) use ($term): void {
+                        foreach (['number', 'uuid', 'client'] as $column) {
+                            $q->orWhereRaw($this->searchExpression($column).' LIKE ?', [$term]);
+                        }
+                    });
+                }
+                $rows = (clone $query)->select('documents.*')->selectRaw('COUNT(*) OVER () AS match_count')
+                    ->orderByDesc('date')->orderByDesc('time')->orderByDesc('id')->offset(($page - 1) * 25)->limit(25)->get();
+                $total = $rows->isEmpty() ? ($page === 1 ? 0 : $query->count()) : (int) $rows->first()->match_count;
+
+                return ['rows' => $rows->map(fn (stdClass $row): array => (array) $row)->all(), 'total' => $total];
+            });
+            $result = new LengthAwarePaginator($payload['rows'], $payload['total'], 25, $page, ['path' => LengthAwarePaginator::resolveCurrentPath(), 'pageName' => 'dtesPage']);
             $canPrint = $user->can('libreria.dtes.imprimir');
 
-            return $result->through(fn (stdClass $row): array => $this->present($row, $canPrint));
+            return $result->through(fn (array $row): array => $this->present((object) $row, $canPrint));
         } catch (Throwable $error) {
             report($error);
             throw ValidationException::withMessages(['source' => 'No se pudo consultar el almacén de DTE. Reintenta; no se han modificado documentos.']);
@@ -123,12 +136,16 @@ class DteHistoryService
     public function refresh(User $user): void
     {
         Gate::forUser($user)->authorize('libreria.dtes.ver');
-        Cache::store(config('libreria.dte_history_cache_store', 'file'))->forget($this->cacheKey(DB::connection('dtesantacecilia')));
+        $db = DB::connection('dtesantacecilia');
+        $key = $this->cacheKey($db);
+        $cache = Cache::store(config('libreria.dte_history_cache_store', 'file'));
+        $cache->forget($key.':'.($db->table('public.dte_json')->max('id') ?? 0));
+        $cache->put($key.':generation', (string) Str::uuid(), 300);
     }
 
     private function cacheKey(Connection $db): string
     {
-        return 'dte-history-exceptions-v2:'.hash('sha256', json_encode([$db->getConfig('host'), $db->getConfig('port'), $db->getDatabaseName()], JSON_THROW_ON_ERROR));
+        return 'dte-history-summary-v4:'.hash('sha256', json_encode([$db->getConfig('host'), $db->getConfig('port'), $db->getDatabaseName()], JSON_THROW_ON_ERROR));
     }
 
     /** @return array<string, mixed> */
@@ -146,10 +163,11 @@ class DteHistoryService
         ];
     }
 
-    private function canonical(): Builder
+    /** @param array<string, mixed> $filters */
+    private function canonical(string $revision, array $filters, string $register, bool $global): Builder
     {
         $db = DB::connection('dtesantacecilia');
-        $metadata = $this->metadata($db);
+        $metadata = $this->metadata($db, $revision, $filters, $register, $global);
         $problem = "NOT fiscal_valid OR record_uuid <> uuid OR (response_uuid <> '' AND response_uuid <> uuid) OR (response_environment <> '' AND response_environment <> environment)";
         $state = "CASE WHEN ($problem) THEN 'REVISION'
             WHEN response_state = 'RECHAZADO' THEN CASE WHEN invalidated THEN 'REVISION' ELSE 'RECHAZADO' END
@@ -162,7 +180,8 @@ class DteHistoryService
         return $db->query()->fromSub($states, 'documents');
     }
 
-    private function metadata(Connection $db): Builder
+    /** @param array<string, mixed> $filters */
+    private function metadata(Connection $db, string $revision, array $filters, string $register, bool $global): Builder
     {
         $pg = $db->getDriverName() === 'pgsql';
         $reply = $pg ? 'r.respuesta2' : "(CASE WHEN json_valid(r.respuesta2) THEN r.respuesta2 ELSE '{}' END)";
@@ -171,32 +190,58 @@ class DteHistoryService
             ? 'jsonb_path_exists(r.respuesta2, \'$.body ? (@.emisor.type() == "object" && @.identificacion.type() == "object" && @.resumen.type() == "object" && @.cuerpoDocumento.type() == "array" && @.cuerpoDocumento.size() > 0)\')'
             : "(json_type($body, '$.emisor') = 'object' AND json_type($body, '$.identificacion') = 'object' AND json_type($body, '$.resumen') = 'object' AND json_type($body, '$.cuerpoDocumento') = 'array' AND json_array_length($body, '$.cuerpoDocumento') > 0)";
         $sourceUuid = 'UPPER(TRIM(COALESCE(NULLIF('.$this->jsonValue($pg, $body, 'identificacion.codigoGeneracion', true).", ''), r.dte_id, '')))";
-        $exceptions = Cache::store(config('libreria.dte_history_cache_store', 'file'))->remember($this->cacheKey($db), 30, function () use ($db, $pg, $complete, $sourceUuid): array {
+        $exceptions = Cache::store(config('libreria.dte_history_cache_store', 'file'))->remember($this->cacheKey($db).':'.$revision, 30, function () use ($db, $pg, $complete, $sourceUuid): array {
             $duplicateUuids = $db->table('public.dte_json as r')->selectRaw("$sourceUuid AS uuid")
                 ->whereRaw("$sourceUuid <> ''")->groupByRaw($sourceUuid)->havingRaw('COUNT(*) > 1')->pluck('uuid')->all();
             $recordDuplicates = $db->table('public.dte_json as r')->selectRaw('UPPER(TRIM(dte_id)) AS uuid')
                 ->whereNotNull('dte_id')->groupByRaw('UPPER(TRIM(dte_id))')->havingRaw('COUNT(*) > 1')->pluck('uuid')->all();
             $duplicateUuids = array_values(array_unique([...$duplicateUuids, ...$recordDuplicates]));
             $fallbackRows = [];
-            $fallbackQuery = $db->table('public.dte_json as r')->where(function ($q) use ($complete, $pg, $sourceUuid, $duplicateUuids): void {
-                $q->whereRaw("NOT COALESCE($complete, ".($pg ? 'FALSE' : '0').')');
-                foreach (array_chunk($duplicateUuids, 500) as $uuids) {
-                    $q->orWhereIn(DB::raw($sourceUuid), $uuids)->orWhereIn(DB::raw('UPPER(TRIM(r.dte_id))'), $uuids);
-                }
-            });
+            $completeIds = [];
+            $fallbackQuery = $db->table('public.dte_json as r')->select('r.*')
+                ->selectRaw('COALESCE('.$complete.', '.($pg ? 'FALSE' : '0').') AS listing_complete')
+                ->where(function ($q) use ($complete, $pg, $sourceUuid, $duplicateUuids): void {
+                    $q->whereRaw("NOT COALESCE($complete, ".($pg ? 'FALSE' : '0').')');
+                    foreach (array_chunk($duplicateUuids, 500) as $uuids) {
+                        $q->orWhereIn(DB::raw($sourceUuid), $uuids)->orWhereIn(DB::raw('UPPER(TRIM(r.dte_id))'), $uuids);
+                    }
+                });
             foreach ($fallbackQuery->orderBy('r.id')->lazyById(250, 'r.id', 'id') as $row) {
-                $fallbackRows[$row->id] = $this->documents->fromRow($row);
-            }
-            $uuids = array_values(array_unique(array_filter([...array_column($fallbackRows, 'uuid'), ...array_column($fallbackRows, 'record_uuid')])));
-            foreach (array_chunk($uuids, 500) as $chunk) {
-                foreach ($db->table('public.dte_json as r')->where(fn ($q) => $q->whereIn(DB::raw($sourceUuid), $chunk)->orWhereIn(DB::raw('UPPER(TRIM(r.dte_id))'), $chunk))->get() as $row) {
-                    $fallbackRows[$row->id] = $this->documents->fromRow($row);
+                $fallbackRows[$row->id] = $this->listingRow($row);
+                if ($row->listing_complete) {
+                    $completeIds[] = $row->id;
                 }
             }
+            $mismatched = array_filter($fallbackRows, fn ($row): bool => $row['uuid'] !== $row['record_uuid']);
+            $uuids = array_values(array_unique(array_filter([...array_column($mismatched, 'uuid'), ...array_column($mismatched, 'record_uuid')])));
+            foreach (array_chunk($uuids, 500) as $chunk) {
+                foreach ($db->table('public.dte_json as r')->whereRaw($complete)->where(fn ($q) => $q->whereIn(DB::raw($sourceUuid), $chunk)->orWhereIn(DB::raw('UPPER(TRIM(r.dte_id))'), $chunk))->lazyById(250, 'r.id', 'id') as $row) {
+                    if (! isset($fallbackRows[$row->id])) {
+                        $fallbackRows[$row->id] = $this->listingRow($row);
+                        $completeIds[] = $row->id;
+                    }
+                }
+            }
+            $duplicateIds = [];
+            foreach ($this->identityGroups(array_values($fallbackRows)) as $group) {
+                if (count($group) > 1) {
+                    array_push($duplicateIds, ...array_column($group, 'id'));
+                }
+            }
+            foreach (array_chunk($duplicateIds, 250) as $ids) {
+                foreach ($db->table('public.dte_json')->whereIn('id', $ids)->get() as $row) {
+                    $fallbackRows[$row->id]['fiscal'] = $this->documents->fromRow($row)['fiscal'];
+                }
+            }
+            $rows = array_map(function (array $row): array {
+                unset($row['fiscal']);
 
-            return ['rows' => $this->mergeCopies(array_values($fallbackRows)), 'ids' => array_keys($fallbackRows)];
+                return $row;
+            }, $this->mergeCopies(array_values($fallbackRows)));
+
+            return ['rows' => $rows, 'ids' => $completeIds];
         });
-        $fallback = $exceptions['rows'];
+        $fallback = array_values(array_filter($exceptions['rows'], fn (array $row): bool => $this->inScope($row, $filters, $register, $global)));
         $uuid = $this->upperExpression($this->jsonText($pg, $body, 'identificacion.codigoGeneracion'));
         $number = $this->upperExpression($this->jsonText($pg, $body, 'identificacion.numeroControl'));
         $environment = $this->jsonText($pg, $body, 'identificacion.ambiente');
@@ -205,16 +250,6 @@ class DteHistoryService
         $numberRegex = '^DTE-(01|03)-[A-Z0-9]{4}(P00[1-4])-[0-9]+$';
         $uuidRegex = '^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$';
         $register = 'CASE WHEN '.$this->matchesExpression($pg, $number, $numberRegex)." THEN SUBSTR($number, 12, 4) ELSE '' END";
-        $fiscalPairs = [];
-        foreach (DteHistoryDocumentService::FISCAL_KEYS as $key) {
-            $value = $this->jsonValue($pg, $body, $key);
-            if ($key === 'identificacion') {
-                $value = $pg ? "($value || jsonb_build_object('codigoGeneracion', $uuid, 'numeroControl', $number))"
-                    : "json_set($value, '$.codigoGeneracion', $uuid, '$.numeroControl', $number)";
-            }
-            $fiscalPairs[] = "'$key', $value";
-        }
-        $fiscal = ($pg ? 'jsonb_build_object(' : 'json_object(').implode(', ', $fiscalPairs).')';
         $expressions = [
             'id' => 'r.id', 'uuid' => $uuid, 'number' => $number, 'date' => $this->jsonText($pg, $body, 'identificacion.fecEmi'), 'time' => $this->jsonText($pg, $body, 'identificacion.horEmi'),
             'environment' => $environment, 'type' => $type, 'client' => $this->jsonText($pg, $body, 'receptor.nombre'), 'register' => $register, 'total' => $total,
@@ -225,7 +260,6 @@ class DteHistoryService
             'processed' => 'COALESCE(r.procesado, '.($pg ? 'FALSE' : '0').')',
             'invalidated' => 'COALESCE(r.invalidado, '.($pg ? 'FALSE' : '0').')', 'error' => "TRIM(COALESCE(r.error, ''))",
             'fiscal_valid' => '('.$this->matchesExpression($pg, $uuid, $uuidRegex)." AND $register <> '' AND $type IN ('01','03') AND SUBSTR($number,5,2) = $type AND $environment IN ('00','01') AND ".$this->matchesExpression($pg, "COALESCE($total, '')", '^[0-9]+([.][0-9]+)?$').' AND '.$this->matchesExpression($pg, $this->jsonText($pg, $body, 'identificacion.fecEmi'), DteHistoryDocumentService::DATE_PATTERN).' AND '.$this->matchesExpression($pg, $this->jsonText($pg, $body, 'identificacion.horEmi'), DteHistoryDocumentService::TIME_PATTERN).')',
-            'fiscal' => $fiscal,
         ];
         $query = $db->table('public.dte_json as r')->whereRaw($complete);
         foreach (array_chunk($exceptions['ids'], 500) as $ids) {
@@ -240,7 +274,7 @@ class DteHistoryService
                 $columns = [];
                 foreach (array_keys($expressions) as $key) {
                     $type = match ($key) {
-                        'id' => 'bigint', 'reply_ok', 'invalidated', 'processed', 'fiscal_valid' => 'boolean', 'fiscal' => 'jsonb', default => 'text'
+                        'id' => 'bigint', 'reply_ok', 'invalidated', 'processed', 'fiscal_valid' => 'boolean', default => 'text'
                     };
                     $columns[] = '"'.$key.'" '.$type;
                 }
@@ -255,6 +289,38 @@ class DteHistoryService
         }
 
         return $query;
+    }
+
+    /** @return array<string, mixed> */
+    private function listingRow(stdClass $row): array
+    {
+        $data = $this->documents->fromRow($row);
+        unset($data['document'], $data['issue']);
+        $data['fiscal'] = null;
+
+        return $data;
+    }
+
+    /** @param array<string, mixed> $row
+     * @param array<string, mixed> $filters */
+    private function inScope(array $row, array $filters, string $register, bool $global): bool
+    {
+        if ($register !== 'all' && $row['register'] !== $register) {
+            return false;
+        }
+        if ($row['environment'] !== $filters['environment'] && ! ($global && $row['environment'] === '')) {
+            return false;
+        }
+        if (! ($global && $row['date'] === '')) {
+            if (! empty($filters['from']) && strcmp($row['date'], $filters['from']) < 0) {
+                return false;
+            }
+            if (! empty($filters['to']) && strcmp($row['date'], $filters['to']) > 0) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** @param list<array<string, mixed>> $rows
@@ -391,6 +457,10 @@ class DteHistoryService
             throw new \InvalidArgumentException('Ruta fiscal no permitida.');
         }
         [$postgres, $sqlite] = $paths[$path];
+        if ($pg && $column === "(r.respuesta2 #> '{body}')") {
+            $column = 'r.respuesta2';
+            $postgres = '{body,'.substr($postgres, 1);
+        }
 
         return $pg ? "($column ".($text ? '#>>' : '#>')." '$postgres')" : "json_extract($column, '$sqlite')";
     }
