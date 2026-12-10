@@ -75,7 +75,7 @@ class DtePrintService
         $pdf->SetFont('dejavusans', '', 9);
         $pdf->Cell(194, 5, $record['type'] === '03' ? 'Comprobante de crédito fiscal' : 'Factura', 0, 1, 'C');
         $pdf->Image('@'.$logos['left'], 9, 23, 65, 0, 'JPEG');
-        $pdf->Image('@'.$logos['brand'], 11, 50, 62, 0, 'JPEG');
+        $pdf->Image('@'.$logos['brand'], 121, 34, 48, 0, 'JPEG');
         $pdf->Image('@'.$logos['right'], 172, 24, 27, 0, 'JPEG');
         $pdf->write2DBarcode($this->tickets->consultationUrl($doc), 'QRCODE,H', 90, 25, 28, 28,
             ['padding' => 'auto', 'fgcolor' => [0, 0, 0], 'bgcolor' => [255, 255, 255]], 'N');
