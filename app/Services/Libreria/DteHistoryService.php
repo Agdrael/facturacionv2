@@ -40,6 +40,7 @@ class DteHistoryService
             'environment' => ['required', Rule::in(['00', '01'])],
             'status' => ['nullable', Rule::in(array_keys(self::STATES))],
             'register' => ['nullable', Rule::in(['all', 'P001', 'P002', 'P003', 'P004'])],
+            'type' => ['nullable', 'regex:/^[0-9]{2}$/'],
         ], ['after_or_equal' => 'La fecha final debe ser igual o posterior a la inicial.', 'date_format' => 'Revisa las fechas del período.'])->validate();
         $global = $this->globalAccess($user);
         $register = $global ? ($data['register'] ?? 'all') : $this->points->resolve(request());
@@ -52,8 +53,11 @@ class DteHistoryService
             $page = max(1, $page);
             $key = $baseKey.':page:'.hash('sha256', json_encode([$data, $register, $global, $page, $revision, $cache->get($baseKey.':generation')], JSON_THROW_ON_ERROR));
             $payload = $cache->remember($key, 30, function () use ($db, $data, $global, $register, $revision, $page): array {
-                $query = $db->query()->fromSub($this->metadata($db, $revision, $data, $register, $global), 'documents')->where(fn ($q) => $q->whereIn('type', ['01', '03'])->orWhere('type', ''))
+                $query = $db->query()->fromSub($this->metadata($db, $revision, $data, $register, $global), 'documents')
                     ->where(fn ($q) => $q->where('environment', $data['environment'])->when($global, fn ($q) => $q->orWhere('environment', '')));
+                if (! empty($data['type'])) {
+                    $query->where('type', $data['type']);
+                }
                 if ($register !== 'all') {
                     $query->where('register', $register);
                 }
@@ -105,7 +109,7 @@ class DteHistoryService
         $first = $this->documents->fromRow($raw);
         $global = $this->globalAccess($user);
         abort_unless($global || $first['register'] === $this->points->resolve(request()), 404);
-        abort_unless(in_array($first['type'], ['01', '03'], true), 404);
+        abort_unless(preg_match('/^[0-9]{2}$/D', $first['type']) === 1, 404);
         try {
             $copies = [];
             if ($first['uuid'] !== '') {
@@ -145,7 +149,7 @@ class DteHistoryService
 
     private function cacheKey(Connection $db): string
     {
-        return 'dte-history-summary-v5:'.hash('sha256', json_encode([$db->getConfig('host'), $db->getConfig('port'), $db->getDatabaseName()], JSON_THROW_ON_ERROR));
+        return 'dte-history-summary-v6:'.hash('sha256', json_encode([$db->getConfig('host'), $db->getConfig('port'), $db->getDatabaseName()], JSON_THROW_ON_ERROR));
     }
 
     /** @return array<string, mixed> */
@@ -156,6 +160,7 @@ class DteHistoryService
         return [
             'id' => (int) $row->id, 'uuid' => $row->uuid, 'number' => $row->number, 'date' => $row->date, 'time' => $row->time,
             'type' => $row->type, 'environment' => $row->environment, 'client' => $row->client, 'register' => $row->register,
+            'typeLabel' => DteHistoryDocumentService::TYPES[$row->type] ?? ('DTE '.$row->type),
             'total' => $row->total, 'state' => $state, 'stateLabel' => self::STATES[$state], 'seal' => $row->seal,
             'issue' => $state === 'REVISION' ? ($verified ? 'Documento, identidad o respuesta de Hacienda inconsistentes. Requiere revisión antes de imprimir.' : 'El registro no conserva un estado concluyente. La comprobación fiscal se realiza al imprimir.') : null,
             'canPrint' => $canPrint && in_array($state, ['ACEPTADO', 'ANULADO'], true),
@@ -184,7 +189,15 @@ class DteHistoryService
         $number = $this->upperExpression($this->jsonText($pg, $body, 'identificacion.numeroControl'));
         $response = $this->upperExpression($this->responseField($pg, $reply, 'estado'));
         $seal = 'TRIM(COALESCE(NULLIF('.$this->responseField($pg, $reply, 'selloRecibido').", ''), ".$this->responseField($pg, $reply, 'selloRecepcion').'))';
-        $total = 'COALESCE(NULLIF('.$this->jsonText($pg, $body, 'resumen.totalPagar').", ''), NULLIF(".$this->jsonText($pg, $body, 'resumen.montoTotalOperacion').", ''))";
+        $totalFields = [];
+        foreach (array_keys(DteHistoryDocumentService::TOTAL_FIELDS) as $field) {
+            $totalFields[] = 'NULLIF('.$this->jsonText($pg, $body, 'resumen.'.$field).", '')";
+        }
+        $total = 'COALESCE('.implode(', ', $totalFields).')';
+        $recipients = [];
+        foreach (DteHistoryDocumentService::RECIPIENT_KEYS as $key) {
+            $recipients[] = 'NULLIF('.$this->jsonText($pg, $body, $key.'.nombre').", '')";
+        }
         $state = 'CASE WHEN COALESCE(r.invalidado, '.($pg ? 'FALSE' : '0').") THEN 'ANULADO'
             WHEN $response = 'RECHAZADO' THEN 'RECHAZADO'
             WHEN TRIM(COALESCE(r.error, '')) <> '' OR COALESCE(".$this->jsonValue($pg, $reply, 'status', true).", 'OK') <> 'OK' THEN 'REVISION'
@@ -194,8 +207,8 @@ class DteHistoryService
             'id' => 'r.id', 'uuid' => $this->upperExpression($this->jsonText($pg, $body, 'identificacion.codigoGeneracion')),
             'number' => $number, 'date' => $this->jsonText($pg, $body, 'identificacion.fecEmi'), 'time' => $this->jsonText($pg, $body, 'identificacion.horEmi'),
             'environment' => $this->jsonText($pg, $body, 'identificacion.ambiente'), 'type' => $this->jsonText($pg, $body, 'identificacion.tipoDte'),
-            'client' => $this->jsonText($pg, $body, 'receptor.nombre'),
-            'register' => 'CASE WHEN '.$this->matchesExpression($pg, $number, '^DTE-(01|03)-[A-Z0-9]{4}(P00[1-4])-[0-9]+$')." THEN SUBSTR($number, 12, 4) ELSE '' END",
+            'client' => 'COALESCE('.implode(', ', $recipients).", '')",
+            'register' => 'CASE WHEN '.$this->matchesExpression($pg, $number, '^DTE-[0-9]{2}-[A-Z0-9]{4}(P00[1-4])-[0-9]+$')." THEN SUBSTR($number, 12, 4) ELSE '' END",
             'total' => $total, 'state' => $state, 'seal' => $seal,
         ];
         $query = $db->table('public.dte_json as r')->whereRaw($complete);
@@ -361,6 +374,11 @@ class DteHistoryService
             'otrosDocumentos' => ['{otrosDocumentos}', '$.otrosDocumentos'],
             'receptor' => ['{receptor}', '$.receptor'],
             'receptor.nombre' => ['{receptor,nombre}', '$.receptor.nombre'],
+            'sujetoExcluido.nombre' => ['{sujetoExcluido,nombre}', '$.sujetoExcluido.nombre'],
+            'sujetoDeRetencion.nombre' => ['{sujetoDeRetencion,nombre}', '$.sujetoDeRetencion.nombre'],
+            'mandante.nombre' => ['{mandante,nombre}', '$.mandante.nombre'],
+            'afiliado.nombre' => ['{afiliado,nombre}', '$.afiliado.nombre'],
+            'donante.nombre' => ['{donante,nombre}', '$.donante.nombre'],
             'respuestaHacienda.ambiente' => ['{respuestaHacienda,ambiente}', '$.respuestaHacienda.ambiente'],
             'respuestaHacienda.codigoGeneracion' => ['{respuestaHacienda,codigoGeneracion}', '$.respuestaHacienda.codigoGeneracion'],
             'respuestaHacienda.estado' => ['{respuestaHacienda,estado}', '$.respuestaHacienda.estado'],
@@ -369,6 +387,13 @@ class DteHistoryService
             'resumen' => ['{resumen}', '$.resumen'],
             'resumen.montoTotalOperacion' => ['{resumen,montoTotalOperacion}', '$.resumen.montoTotalOperacion'],
             'resumen.totalPagar' => ['{resumen,totalPagar}', '$.resumen.totalPagar'],
+            'resumen.valorTotal' => ['{resumen,valorTotal}', '$.resumen.valorTotal'],
+            'resumen.totalIVAretenido' => ['{resumen,totalIVAretenido}', '$.resumen.totalIVAretenido'],
+            'resumen.totalCompra' => ['{resumen,totalCompra}', '$.resumen.totalCompra'],
+            'resumen.valorOperaciones' => ['{resumen,valorOperaciones}', '$.resumen.valorOperaciones'],
+            'resumen.liquidoApagar' => ['{resumen,liquidoApagar}', '$.resumen.liquidoApagar'],
+            'resumen.totalOperaciones' => ['{resumen,totalOperaciones}', '$.resumen.totalOperaciones'],
+            'resumen.montoTotal' => ['{resumen,montoTotal}', '$.resumen.montoTotal'],
             'selloRecepcion' => ['{selloRecepcion}', '$.selloRecepcion'],
             'selloRecibido' => ['{selloRecibido}', '$.selloRecibido'],
             'status' => ['{status}', '$.status'],

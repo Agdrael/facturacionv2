@@ -29,6 +29,7 @@
                             @canany(array_values(array_filter(array_keys(config('permissions.catalog')), fn ($code) => str_starts_with($code, 'contaduria.') && str_ends_with($code, '.ver'))))
                                 <flux:sidebar.item :href="route('contaduria.catalogos')" :current="request()->routeIs('contaduria.catalogos*', 'contaduria.contadores.*')" wire:navigate>Catálogos</flux:sidebar.item>
                             @endcanany
+                            @can('contaduria.productos.ver')<flux:sidebar.item :href="route('contaduria.kardex')" :current="request()->routeIs('contaduria.kardex')" wire:navigate>Kardex</flux:sidebar.item>@endcan
                             @canany(['contaduria.reportes.ventas', 'contaduria.reportes.recibos', 'contaduria.productos.ver'])
                                 <flux:sidebar.item :href="route('contaduria.reportes.index')" :current="request()->routeIs('contaduria.reportes.*')" wire:navigate>Reportes</flux:sidebar.item>
                             @endcanany

@@ -5,23 +5,27 @@ namespace App\Services\Libreria;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use TCPDF;
 
 class DtePrintService
 {
-    public function __construct(private SaleTicketService $tickets, private DteDiscountBreakdownService $discounts) {}
+    public function __construct(private SaleTicketService $tickets, private DteDiscountBreakdownService $discounts, private DteHistoryDocumentService $documents) {}
 
     /** @param array<string, mixed> $record */
     public function render(array $record): string
     {
         $doc = $record['document'];
+        $generic = ! in_array($record['type'], ['01', '03'], true);
         if (! in_array($record['state'], ['ACEPTADO', 'ANULADO'], true)
             || ! is_array($doc['cuerpoDocumento'] ?? null) || $doc['cuerpoDocumento'] === []) {
             throw ValidationException::withMessages(['document' => 'El DTE no conserva un contenido fiscal completo para imprimir.']);
         }
-        foreach ($doc['cuerpoDocumento'] as $line) {
-            if (! is_array($line) || ! is_numeric($line['cantidad'] ?? null) || ! is_scalar($line['descripcion'] ?? null)) {
+        $details = array_is_list($doc['cuerpoDocumento']) ? $doc['cuerpoDocumento'] : [$doc['cuerpoDocumento']];
+        foreach ($details as $line) {
+            if (! is_array($line) || (! $generic && (! is_numeric($line['cantidad'] ?? null) || ! is_scalar($line['descripcion'] ?? null)))
+                || (isset($line['cantidad']) && ! is_numeric($line['cantidad'])) || (isset($line['descripcion']) && ! is_scalar($line['descripcion']))) {
                 throw ValidationException::withMessages(['document' => 'Un detalle del DTE requiere revisión antes de imprimir.']);
             }
         }
@@ -73,7 +77,7 @@ class DtePrintService
         $pdf->SetFont('dejavusans', 'B', 11);
         $pdf->Cell(194, 6, 'DOCUMENTO TRIBUTARIO ELECTRÓNICO', 0, 1, 'C');
         $pdf->SetFont('dejavusans', '', 9);
-        $pdf->Cell(194, 5, $record['type'] === '03' ? 'Comprobante de crédito fiscal' : 'Factura', 0, 1, 'C');
+        $pdf->Cell(194, 5, DteHistoryDocumentService::TYPES[$record['type']] ?? ('Documento tributario electrónico '.$record['type']), 0, 1, 'C');
         $pdf->Image('@'.$logos['left'], 9, 23, 65, 0, 'JPEG');
         $pdf->Image('@'.$logos['brand'], 121, 34, 48, 0, 'JPEG');
         $pdf->Image('@'.$logos['right'], 172, 24, 27, 0, 'JPEG');
@@ -90,8 +94,9 @@ class DtePrintService
             $pdf->SetFont('dejavusans', '', 6.6);
         }
         $catalogs = $this->catalogs();
-        $discounts = $this->discounts->forDocument($doc);
-        $view = view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs, 'discounts' => $discounts]);
+        $discounts = $generic ? [] : $this->discounts->forDocument($doc);
+        $view = view('libreria.dtes.pdf', ['record' => $record, 'doc' => $doc, 'printer' => $this, 'catalogs' => $catalogs,
+            'discounts' => $discounts, 'generic' => $generic, 'documents' => $this->documents, 'detailTable' => $generic ? $this->detailTable($details, ! array_is_list($doc['cuerpoDocumento'])) : []]);
         $pdf->writeHTML($view->fragment('identity'), true, false, true, false, '');
         $pdf->Ln(2);
         $pdf->SetFont('dejavusans', '', 6.6);
@@ -112,6 +117,56 @@ class DtePrintService
         }
 
         return $pdf->Output('', 'S');
+    }
+
+    /** @param list<array<string, mixed>> $details
+     * @return array{columns: array<string, string>, rows: list<array<string, mixed>>} */
+    private function detailTable(array $details, bool $structured = false): array
+    {
+        if ($structured) {
+            $rows = [];
+            foreach ($details[0] as $field => $value) {
+                if ($value === null || in_array($field, ['observaciones', 'totalLetras'], true)) {
+                    continue;
+                }
+                $money = array_key_exists($field, DteHistoryDocumentService::TOTAL_FIELDS)
+                    || in_array($field, ['subTotal', 'iva', 'montoSujetoPercepcion', 'ivaPercibido', 'comision', 'ivaComision', 'montoSinPercepcion'], true);
+                $rows[] = ['field' => DteHistoryDocumentService::TOTAL_FIELDS[$field] ?? Str::headline($field),
+                    'value' => $money ? $this->amount($value) : (is_scalar($value) ? (string) $value : json_encode($value, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR))];
+            }
+
+            return ['columns' => ['field' => 'Detalle', 'value' => 'Valor'], 'rows' => $rows];
+        }
+        $labels = ['numItem' => 'N.º', 'codigo' => 'Código', 'descripcion' => 'Descripción', 'cantidad' => 'Cant.', 'uniMedida' => 'Unidad',
+            'precioUni' => 'Precio unitario', 'valorUni' => 'Valor unitario', 'montoDescu' => 'Descuento',
+            'ventaNoSuj' => 'Ventas no sujetas', 'ventaExenta' => 'Ventas exentas', 'ventaGravada' => 'Ventas gravadas',
+            'compra' => 'Compra', 'valor' => 'Valor donado', 'numeroDocumento' => 'Documento relacionado', 'numDocumento' => 'Documento',
+            'fechaEmision' => 'Fecha de emisión', 'montoSujetoGrav' => 'Monto sujeto a retención', 'ivaRetenido' => 'IVA retenido'];
+        $columns = array_filter($labels, fn ($field): bool => collect($details)->contains(fn ($row): bool => array_key_exists($field, $row)), ARRAY_FILTER_USE_KEY);
+        if ($columns === []) {
+            foreach ($details as $row) {
+                foreach ($row as $field => $value) {
+                    if (is_scalar($value)) {
+                        $columns[$field] = Str::headline($field);
+                    }
+                }
+            }
+        }
+
+        return ['columns' => $columns, 'rows' => $details];
+    }
+
+    /** @param array<string, array<string, string>> $catalogs */
+    public function detailValue(string $field, mixed $value, array $catalogs): string
+    {
+        if ($field === 'uniMedida') {
+            return $catalogs['units'][(string) $value] ?? (string) $value;
+        }
+        if (in_array($field, ['precioUni', 'valorUni', 'montoDescu', 'ventaNoSuj', 'ventaExenta', 'ventaGravada', 'compra', 'valor', 'montoSujetoGrav', 'ivaRetenido'], true)) {
+            return $this->amount($value, in_array($field, ['precioUni', 'valorUni'], true) ? 5 : 2);
+        }
+
+        return is_scalar($value) ? (string) $value : '—';
     }
 
     private function logo(string $filename, int $maximumWidth): string

@@ -82,6 +82,7 @@ Route::middleware([
         Route::post('firmar', 'sign')->name('sign');
     });
     Route::livewire('contaduria/area-trabajo', 'pages::contaduria.workspace')->name('contaduria.workspace');
+    Route::livewire('contaduria/kardex', 'pages::contaduria.kardex')->middleware('can:contaduria.productos.ver')->name('contaduria.kardex');
     Route::get('contaduria/catalogos', CatalogController::class)->name('contaduria.catalogos');
     Route::get('contaduria/contadores-dte', [DteCounterController::class, 'index'])->middleware('can:contaduria.contadores.ver')->name('contaduria.contadores.index');
     Route::put('contaduria/contadores-dte/{type}', [DteCounterController::class, 'update'])->middleware('can:contaduria.contadores.editar')->where('type', '01|03')->name('contaduria.contadores.update');

@@ -5,6 +5,7 @@ use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Libreria\DteDiscountBreakdownService;
+use App\Services\Libreria\DteHistoryDocumentService;
 use App\Services\Libreria\DteHistoryService;
 use App\Services\Libreria\DtePrintService;
 use App\Services\Libreria\SaleTicketService;
@@ -398,18 +399,77 @@ test('search dates environments supported types and pagination are applied on th
     insertHistoryDte(['environment' => '00']);
     $history = app(DteHistoryService::class);
     $first = $history->search($user, dteHistoryFilters());
-    expect($first->total())->toBe(28);
+    expect($first->total())->toBe(29);
     expect($first->count())->toBe(25);
-    expect($history->search($user, dteHistoryFilters(), 2)->count())->toBe(3);
+    expect($history->search($user, dteHistoryFilters(), 2)->count())->toBe(4);
     $outside = $history->search($user, dteHistoryFilters(), 3);
     expect($outside->count())->toBe(0);
-    expect($outside->total())->toBe(28);
+    expect($outside->total())->toBe(29);
     expect($history->search($user, dteHistoryFilters(['search' => 'JOSE NUNEZ']))->pluck('id')->all())->toBe([$old]);
-    expect($history->search($user, dteHistoryFilters(['from' => '2026-12-01', 'to' => '2026-12-09']))->total())->toBe(27);
+    expect($history->search($user, dteHistoryFilters(['from' => '2026-12-01', 'to' => '2026-12-09']))->total())->toBe(28);
     expect($history->search($user, dteHistoryFilters(['environment' => '00']))->total())->toBe(1);
     expect($history->search($user, dteHistoryFilters(['search' => "' OR 1=1 --"]))->total())->toBe(0);
     expect($history->search($user, dteHistoryFilters(['to' => '2021-01-01']))->total())->toBe(1);
 });
+
+test('all DTE types can be listed and filtered without changing the assigned register scope', function () {
+    $user = prepareDteHistory($this);
+    $history = app(DteHistoryService::class);
+    foreach (array_keys(DteHistoryDocumentService::TYPES) as $type) {
+        insertHistoryDte(['type' => (string) $type]);
+    }
+    insertHistoryDte(['type' => '14', 'register' => 'P002']);
+
+    expect($history->search($user, dteHistoryFilters())->total())->toBe(11);
+    $rows = $history->search($user, dteHistoryFilters(['type' => '14']));
+    expect($rows->total())->toBe(1);
+    expect($rows->first()['register'])->toBe('P001');
+    expect($rows->first()['typeLabel'])->toBe('Factura de sujeto excluido');
+    Livewire::test('pages::libreria.dtes')->set('type', '14')->call('applyFilters')->assertSee('DTE-14-')->assertDontSee('DTE-03-');
+});
+
+test('other DTE types print their available data with the shared A4 layout and preserve original documents', function (string $type, string $recipient, string $total) {
+    $user = prepareDteHistory($this);
+    $doc = dteHistoryDocument(['type' => $type]);
+    $receiver = $doc['receptor'];
+    unset($doc['receptor']);
+    $doc[$recipient] = $receiver;
+    $line = $doc['cuerpoDocumento'][0];
+    if ($type === '14') {
+        unset($line['ventaNoSuj'], $line['ventaExenta'], $line['ventaGravada']);
+        $doc['cuerpoDocumento'] = [[...$line, 'cantidad' => 2, 'precioUni' => 50, 'compra' => 100]];
+        $doc['resumen'] = ['totalCompra' => 100, 'totalDescu' => 0, 'subTotal' => 100, 'reteRenta' => 10, 'totalPagar' => 90, 'totalLetras' => 'NOVENTA DÓLARES'];
+    } elseif ($type === '15') {
+        $doc['cuerpoDocumento'] = [['numItem' => 1, 'codigo' => 'DONACION', 'cantidad' => 2, 'uniMedida' => 59, 'descripcion' => 'Donación de prueba', 'valorUni' => 50, 'valor' => 100]];
+        $doc['resumen'] = ['valorTotal' => 100, 'totalLetras' => 'CIEN DÓLARES'];
+    } elseif ($type === '07') {
+        $doc['cuerpoDocumento'] = [['numItem' => 1, 'numDocumento' => 'DTE-03-S004P001-000000000000001', 'fechaEmision' => '2026-12-09', 'descripcion' => 'Retención de prueba', 'montoSujetoGrav' => 100, 'ivaRetenido' => 1]];
+        $doc['resumen'] = ['totalSujetoRetencion' => 100, 'totalIVAretenido' => 1, 'totalIVAretenidoLetras' => 'UN DÓLAR'];
+    } elseif ($type === '09') {
+        $doc['cuerpoDocumento'] = ['periodoLiquidacionInicio' => '2026-12-01', 'periodoLiquidacionFin' => '2026-12-09', 'cantidadDoc' => 2, 'valorOperaciones' => 100, 'comision' => 10, 'liquidoApagar' => 90];
+        unset($doc['resumen']);
+    } else {
+        unset($doc['resumen']['totalPagar'], $doc['resumen']['totalIva']);
+        $doc['resumen']['tributos'] = [['codigo' => '20', 'descripcion' => 'IVA débito fiscal', 'valor' => 1.30]];
+    }
+    $id = insertHistoryDte(['document' => $doc]);
+    $original = DB::connection('dtesantacecilia')->table('public.dte_json')->find($id);
+
+    $record = app(DteHistoryService::class)->printing($user, $id);
+    $response = $this->get(route('libreria.dtes.imprimir', $id));
+
+    expect($record['total'])->toBe($total);
+    expect($record['document'][$recipient])->toBe($receiver);
+    $response->assertOk()->assertHeader('Content-Type', 'application/pdf');
+    expect($response->getContent())->toStartWith('%PDF-');
+    expect(DB::connection('dtesantacecilia')->table('public.dte_json')->find($id))->toEqual($original);
+    if (getenv('DTE_HISTORY_PREVIEW') === '1') {
+        File::put(storage_path('framework/testing/dte-history-other-'.$type.'.pdf'), $response->getContent());
+    }
+    $doc[$recipient]['nombre'] = 'Otra persona en una copia contradictoria';
+    insertHistoryDte(['document' => $doc]);
+    $this->get(route('libreria.dtes.imprimir', $id))->assertUnprocessable();
+})->with([['05', 'receptor', '11.3'], ['07', 'sujetoDeRetencion', '1'], ['09', 'afiliado', '90'], ['14', 'sujetoExcluido', '90'], ['15', 'donante', '100']]);
 
 test('Livewire updates recheck permissions and the current IP instead of trusting hydrated register values', function () {
     $user = prepareDteHistory($this);

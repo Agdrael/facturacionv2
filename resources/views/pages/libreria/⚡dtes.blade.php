@@ -15,6 +15,7 @@ new class extends Component {
     public string $from = '';
     public string $to = '';
     public string $status = '';
+    public string $type = '';
     public string $environment = '00';
     public string $register = 'all';
     #[Locked] public string $lastConsulted = '';
@@ -26,7 +27,7 @@ new class extends Component {
         $this->environment = (string) config('services.factec.environment', '00');
     }
     public function updated(string $property): void {
-        if (in_array($property, ['search', 'from', 'to', 'status', 'environment', 'register'], true)) {
+        if (in_array($property, ['search', 'from', 'to', 'status', 'type', 'environment', 'register'], true)) {
             $this->resetPage('dtesPage');
         }
     }
@@ -40,7 +41,7 @@ new class extends Component {
         try {
             $documents = $history->search(auth()->user(), [
                 'search' => $this->search, 'from' => $this->from, 'to' => $this->to, 'status' => $this->status,
-                'environment' => $this->environment, 'register' => $this->register,
+                'environment' => $this->environment, 'register' => $this->register, 'type' => $this->type,
             ], $this->getPage('dtesPage'));
             $this->lastConsulted = now('America/El_Salvador')->format('d/m/Y H:i:s');
         } catch (ValidationException $error) {
@@ -58,7 +59,7 @@ new class extends Component {
         <div>
             <p class="mb-1.5 text-xs text-zinc-500 dark:text-zinc-400">Librería <span class="mx-1.5">/</span> Consulta fiscal</p>
             <h1 class="text-2xl font-semibold tracking-tight">Historial de DTE</h1>
-            <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">Facturas y créditos fiscales registrados, con las respuestas guardadas de Hacienda.</p>
+            <p class="mt-2 text-sm text-zinc-500 dark:text-zinc-400">Documentos tributarios registrados, con las respuestas guardadas de Hacienda.</p>
         </div>
         <flux:button wire:click="refresh" wire:loading.attr="disabled" icon="arrow-path">Actualizar</flux:button>
     </header>
@@ -66,12 +67,13 @@ new class extends Component {
     <section data-theme="light" class="sale-panel overflow-visible">
         <div class="sale-panel-heading flex flex-wrap items-center justify-between gap-3 rounded-t-2xl px-5 py-4">
             <div><p class="sale-label">Almacén compartido</p><h2 class="mt-1 text-sm font-semibold">{{ $global ? 'Consulta de todas las cajas' : 'Documentos de la caja '.$assignedRegister }}</h2></div>
-            <span class="rounded-lg border border-white/15 px-3 py-1.5 text-xs">PDF A4 <span class="mx-1 text-white/30">/</span> 01 · 03</span>
+            <span class="rounded-lg border border-white/15 px-3 py-1.5 text-xs">PDF A4 <span class="mx-1 text-white/30">/</span> Todos los tipos</span>
         </div>
         <form wire:submit="applyFilters" class="grid items-end gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
             <div class="sm:col-span-2"><flux:input label="Buscar documento o cliente" wire:model="search" icon="magnifying-glass" placeholder="Número de DTE, UUID o cliente; Enter para buscar" maxlength="150" /></div>
             <flux:input label="Desde" type="date" wire:model="from" />
             <flux:input label="Hasta" type="date" wire:model="to" />
+            <x-catalog-select name="dte-type" label="Tipo de documento" wire-model="type" :value="$type" empty-label="Todos los tipos" :options="array_map(fn ($key, $value) => ['value' => $key, 'label' => $key.' · '.$value], array_keys(\App\Services\Libreria\DteHistoryDocumentService::TYPES), array_values(\App\Services\Libreria\DteHistoryDocumentService::TYPES))" />
             <x-catalog-select name="dte-environment" label="Ambiente" wire-model="environment" :value="$environment" :required="true" :options="[['value' => '01', 'label' => 'Producción · 01'], ['value' => '00', 'label' => 'Pruebas · 00']]" />
             <x-catalog-select name="dte-status" label="Estado" wire-model="status" :value="$status" empty-label="Todos los estados" :options="array_map(fn ($key, $value) => ['value' => $key, 'label' => $value], array_keys(\App\Services\Libreria\DteHistoryService::STATES), array_values(\App\Services\Libreria\DteHistoryService::STATES))" />
             @if($global)
@@ -97,7 +99,7 @@ new class extends Component {
                     <tbody class="divide-y divide-zinc-200">
                         @forelse($documents as $document)
                             <tr wire:key="dte-{{ $document['id'] }}" class="hover:bg-brand-yellow/5">
-                                <td class="min-w-64 px-5 py-4"><p class="break-all font-mono text-[11px] font-semibold">{{ $document['number'] ?: 'Sin número verificable' }}</p><p class="mt-1 break-all font-mono text-[10px] text-zinc-500">{{ $document['uuid'] ?: 'UUID no disponible' }}</p><p class="mt-1.5 text-[10px] text-zinc-500">{{ $document['type'] === '03' ? 'Crédito fiscal' : ($document['type'] === '01' ? 'Factura' : 'Por identificar') }}@if($document['environment'] === '00') · PRUEBAS @endif</p></td>
+                                <td class="min-w-64 px-5 py-4"><p class="break-all font-mono text-[11px] font-semibold">{{ $document['number'] ?: 'Sin número verificable' }}</p><p class="mt-1 break-all font-mono text-[10px] text-zinc-500">{{ $document['uuid'] ?: 'UUID no disponible' }}</p><p class="mt-1.5 text-[10px] text-zinc-500">{{ $document['typeLabel'] }}@if($document['environment'] === '00') · PRUEBAS @endif</p></td>
                                 <td class="whitespace-nowrap px-4 py-4 text-xs">{{ $document['date'] ?: 'Sin fecha' }}<p class="mt-1 text-zinc-500">{{ $document['time'] }}</p></td>
                                 <td class="min-w-44 max-w-72 px-4 py-4 text-xs leading-5">{{ $document['client'] ?: 'Sin receptor verificable' }}</td>
                                 <td class="px-4 py-4 font-mono text-xs">{{ $document['register'] ?: '—' }}</td>

@@ -1,8 +1,10 @@
 @php
     $emitter = $doc['emisor'] ?? [];
-    $receiver = $doc['receptor'] ?? [];
+    $generic = $generic ?? !in_array($record['type'], ['01', '03'], true);
+    $documents = $documents ?? app(\App\Services\Libreria\DteHistoryDocumentService::class);
+    $receiver = $documents->recipient($doc);
     $id = $doc['identificacion'];
-    $summary = $doc['resumen'];
+    $summary = $doc['resumen'] ?? (array_is_list($doc['cuerpoDocumento']) ? [] : $doc['cuerpoDocumento']);
     $extension = $doc['extension'] ?? [];
     $observation = (string) ($summary['observaciones'] ?? '');
     $longObservation = mb_strlen($observation) > 500;
@@ -12,7 +14,7 @@
 <table width="100%" cellpadding="2"><tr>
     <td width="52%" valign="top"><b>Modelo de facturación:</b> {{ (int) ($id['tipoModelo'] ?? 0) === 1 ? 'Modelo facturación previo' : ((int) ($id['tipoModelo'] ?? 0) === 2 ? 'Modelo facturación diferido' : ($id['tipoModelo'] ?? '—')) }}<br>
         <b>Tipo de transmisión:</b> {{ (int) ($id['tipoOperacion'] ?? 0) === 1 ? 'Transmisión normal' : ((int) ($id['tipoOperacion'] ?? 0) === 2 ? 'Transmisión por contingencia' : ($id['tipoOperacion'] ?? '—')) }}<br>
-        <b>Condición de la operación:</b> {{ $printer->operation($doc) }}</td>
+        @if(!$generic || isset($summary['condicionOperacion']))<b>Condición de la operación:</b> {{ $printer->operation($doc) }}@endif</td>
     <td width="48%" valign="top"><b>Código de generación:</b> {{ $record['uuid'] }}<br><b>Número de control:</b> {{ $record['number'] }}<br><b>Sello de recepción:</b> {{ $record['seal'] }}<br><b>Fecha y hora de generación:</b> {{ $record['date'] }} {{ $record['time'] }}</td>
 </tr></table>
 <br>
@@ -27,27 +29,30 @@
         <b>Razón social:</b> {{ $emitter['nombre'] ?? '—' }}<br>
         <b>Establecimiento:</b> {{ $emitter['nombreComercial'] ?? '—' }}<br>
         <b>NIT:</b> {{ $emitter['nit'] ?? '—' }}<br>
-        <b>NRC:</b> {{ $emitter['nrc'] ?? '—' }}<br>
-        <b>Actividad económica:</b> {{ $emitter['descActividad'] ?? '—' }}<br>
-        <b>Dirección:</b> {{ $printer->address($emitter, $catalogs) }}<br>
-        <b>Teléfono:</b> {{ $emitter['telefono'] ?? '—' }}<br>
-        <b>Correo:</b> {{ $emitter['correo'] ?? '—' }}
+        @if(!$generic || isset($emitter['nrc']))<b>NRC:</b> {{ $emitter['nrc'] ?? '—' }}<br>@endif
+        @if(!$generic || isset($emitter['descActividad']))<b>Actividad económica:</b> {{ $emitter['descActividad'] ?? '—' }}<br>@endif
+        @if(!$generic || isset($emitter['direccion']))<b>Dirección:</b> {{ $printer->address($emitter, $catalogs) }}<br>@endif
+        @if(!$generic || isset($emitter['telefono']))<b>Teléfono:</b> {{ $emitter['telefono'] ?? '—' }}<br>@endif
+        @if(!$generic || isset($emitter['correo']))<b>Correo:</b> {{ $emitter['correo'] ?? '—' }}@endif
     </td>
     <td width="4%"></td>
     <td width="48%" valign="top" style="border:0.6px solid #333;">
         <b>Nombre:</b> {{ $receiver['nombre'] ?? '—' }}<br>
         <b>Tipo de documento:</b> {{ $catalogs['documents'][$receiver['tipoDocumento'] ?? ''] ?? ($receiver['tipoDocumento'] ?? (isset($receiver['nit']) ? 'NIT' : '—')) }}<br>
         <b>Número de documento:</b> {{ $receiver['numDocumento'] ?? $receiver['nit'] ?? '—' }}<br>
-        <b>NRC:</b> {{ $receiver['nrc'] ?? '—' }}<br>
-        <b>Actividad económica:</b> {{ $receiver['descActividad'] ?? '—' }}<br>
-        <b>Dirección:</b> {{ $printer->address($receiver, $catalogs) }}<br>
-        <b>Teléfono:</b> {{ $receiver['telefono'] ?? '—' }}<br>
-        <b>Correo:</b> {{ $receiver['correo'] ?? '—' }}
+        @if(!$generic || isset($receiver['nrc']))<b>NRC:</b> {{ $receiver['nrc'] ?? '—' }}<br>@endif
+        @if(!$generic || isset($receiver['descActividad']))<b>Actividad económica:</b> {{ $receiver['descActividad'] ?? '—' }}<br>@endif
+        @if(!$generic || isset($receiver['direccion']))<b>Dirección:</b> {{ $printer->address($receiver, $catalogs) }}<br>@endif
+        @if(!$generic || isset($receiver['telefono']))<b>Teléfono:</b> {{ $receiver['telefono'] ?? '—' }}<br>@endif
+        @if(!$generic || isset($receiver['correo']))<b>Correo:</b> {{ $receiver['correo'] ?? '—' }}@endif
     </td>
 </tr></table>
 @endfragment
 
 @fragment('items')
+@if($generic)
+    @include('libreria.dtes.other-items')
+@else
 <table width="100%" cellpadding="3" style="border:0.5px solid #555;">
     <thead><tr bgcolor="#292929" color="#ffffff">
         <th width="4%" align="center"><b>N.º</b></th><th width="12%"><b>Código de producto</b></th><th width="26%"><b>Descripción</b></th>
@@ -65,9 +70,13 @@
     @endforeach</tbody>
 </table>
 @if($discounts['hasGeneral'])<p style="font-size:6pt;">El descuento por producto incluye su parte del descuento general, ya considerada en el total a pagar.@if((float) $discounts['unallocated'] > 0) No se conserva un desglose verificable por producto para {{ $printer->amount($discounts['unallocated']) }} del descuento general.@endif</p>@endif
+@endif
 @endfragment
 
 @fragment('summary')
+@if($generic)
+    @include('libreria.dtes.other-summary')
+@else
 <table width="100%" cellpadding="3" nobr="true">
     <tr><td colspan="2" align="right"><b>Condición de la operación: {{ $printer->operation($doc) }}</b></td></tr>
     <tr>
@@ -104,13 +113,16 @@
         </td>
     </tr>
 </table>
+@endif
 @endfragment
 
 @fragment('responsibles')
+@if(!$generic || !empty($extension))
 <table width="100%" cellpadding="2" cellspacing="0" nobr="true"><tr>
     <td width="50%" valign="top" style="border:0.6px solid #333;"><b>Responsable por parte del emisor:</b><br>{{ $extension['nombEntrega'] ?? $emitter['nombre'] ?? '—' }}<br><b>N.º de documento:</b> {{ $extension['docuEntrega'] ?? $emitter['nit'] ?? '—' }}</td>
     <td width="50%" valign="top" style="border:0.6px solid #333;"><b>Responsable por parte del receptor:</b><br>{{ $extension['nombRecibe'] ?? $receiver['nombre'] ?? '—' }}<br><b>N.º de documento:</b> {{ $extension['docuRecibe'] ?? $receiver['numDocumento'] ?? $receiver['nit'] ?? '—' }}</td>
 </tr></table>
+@endif
 @endfragment
 
 @fragment('observations')
