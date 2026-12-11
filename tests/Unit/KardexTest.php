@@ -91,7 +91,8 @@ test('kardex preserves historical values and date limits while relating current 
     $result = $service->search($user, kardexFilters());
     $detail = $service->detail($user, 2);
 
-    expect($result['movements']->pluck('kardex_id')->all())->toBe([2, 5, 3]);
+    expect($result['movements']->pluck('kardex_id')->all())->toBe([3, 5, 2]);
+    expect($service->search($user, kardexFilters(['search' => '   ']))['movements']->pluck('kardex_id')->all())->toBe([3, 5, 2]);
     expect($result['summary'])->toBe(['movements' => 3, 'products' => 2, 'incoming' => 1, 'outgoing' => 1]);
     expect($detail)->toMatchArray(['stock_despues' => '8.0000', 'costo_unit_mov' => '2.123456', 'costo_total_mov' => '4.513618', 'c_inv' => '001105', 'c_ing' => '005101', 'c_gas' => '004110']);
     expect($detail['accounts'][0])->toBe(['label' => 'Inventario', 'code' => '001105', 'description' => 'Inventario de lápices / Descripción alternativa']);
@@ -123,7 +124,10 @@ test('kardex pagination is stable when movement timestamps match', function () {
     $result = app(KardexService::class)->search($user, kardexFilters(), 2);
 
     expect($result['movements']->total())->toBe(29);
-    expect($result['movements']->pluck('kardex_id')->all())->toBe([123, 124, 125, 3]);
+    expect($result['movements']->pluck('kardex_id')->all())->toBe([101, 100, 5, 2]);
+    $searched = app(KardexService::class)->search($user, kardexFilters(['search' => 'LAPIZ']), 2);
+    expect($searched['movements']->total())->toBe(28);
+    expect($searched['movements']->pluck('kardex_id')->all())->toBe([124, 125, 3]);
 });
 
 test('kardex is accessible with product consultation only and immediately blocks revoked access', function () {

@@ -73,7 +73,8 @@ class KardexService
                 COALESCE(SUM(CASE WHEN k.cantidad_salida > 0 THEN 1 ELSE 0 END), 0) AS outgoing')->first();
             $total = (int) $counts->movements;
             $page = max(1, $page);
-            $rows = $this->select($query)->orderBy('k.fecha_mov')->orderBy('k.linea_global')->orderBy('k.kardex_id')
+            $direction = trim($data['search'] ?? '') === '' ? 'desc' : 'asc';
+            $rows = $this->select($query)->orderBy('k.fecha_mov', $direction)->orderBy('k.linea_global', $direction)->orderBy('k.kardex_id', $direction)
                 ->offset(($page - 1) * 25)->limit(25)->get();
 
             return ['movements' => new LengthAwarePaginator($rows, $total, 25, $page, ['pageName' => 'kardexPage', 'path' => LengthAwarePaginator::resolveCurrentPath()]),
