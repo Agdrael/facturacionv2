@@ -67,7 +67,13 @@ class VatBookExportService extends ReportExportService
         $pdf->SetTitle($report['title']);
         $pdf->SetFont('dejavusans', '', 7);
         $pdf->AddPage();
-        $pdf->writeHTML(view('reportes.iva-pdf', compact('report'))->render(), true, false, true, false, '');
+        $main = $report;
+        $main['summaries'] = [];
+        $this->writePdfRows($pdf, 'reportes.iva-pdf', $main);
+        foreach ($report['summaries'] ?? [] as $summary) {
+            $pdf->AddPage();
+            $this->writePdfRows($pdf, 'reportes.iva-summary-pdf', ['summary' => $summary, 'rows' => $summary['rows'], 'filters' => $report['filters']]);
+        }
 
         return $pdf->Output('', 'S');
     }

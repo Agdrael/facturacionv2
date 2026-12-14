@@ -162,9 +162,29 @@ class ReportExportService
         $pdf->SetTitle($report['title']);
         $pdf->SetFont('dejavusans', '', 7);
         $pdf->AddPage();
-        $pdf->writeHTML(view(isset($report['inventory']) ? 'reportes.inventario-pdf' : 'reportes.pdf', ['report' => $report, 'export' => $this])->render(), true, false, true, false, '');
+        $this->writePdfRows($pdf, isset($report['inventory']) ? 'reportes.inventario-pdf' : 'reportes.pdf', $report);
 
         return $pdf->Output('', 'S');
+    }
+
+    /** @param view-string $view
+     * @param array<string, mixed> $report */
+    protected function writePdfRows(TCPDF $pdf, string $view, array $report): void
+    {
+        $path = isset($report['inventory']) ? 'inventory.table.rows' : (isset($report['journal']) ? 'journal.rows' : 'rows');
+        $rows = data_get($report, $path, []);
+        $total = count($rows);
+        $offset = 0;
+        do {
+            $part = $report;
+            data_set($part, $path, array_slice($rows, $offset, 40));
+            $html = view($view, ['report' => $part, 'export' => $this, 'pdfFirst' => $offset === 0,
+                'pdfLast' => $offset + 40 >= $total, 'pdfOffset' => $offset, 'pdfTotalRows' => $total,
+                'pdfDocumentCount' => count($report['rows'] ?? [])])->render();
+            $pdf->writeHTML($html, true, false, true, false, '');
+            unset($html, $part);
+            $offset += 40;
+        } while ($offset < $total);
     }
 
     /** @param array<string, mixed> $report

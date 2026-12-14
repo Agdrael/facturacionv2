@@ -2,16 +2,21 @@
     $money = fn ($value) => $value === null ? '—' : '$'.\App\Services\Libreria\ReceiptMoney::decimal($value);
     $sales = $report['kind'] === 'ventas';
     $accounting = $report['area'] === 'contaduria';
+    $pdfFirst ??= true;
+    $pdfLast ??= true;
+    $pdfDocumentCount ??= count($report['rows']);
 @endphp
 <style>h1 {font-size:16pt;} h2 {font-size:10pt;} th {font-weight:bold; background-color:#eeeae0;} td,th {border-bottom:1px solid #ddd;} .muted {color:#666;} .right {text-align:right;}</style>
+@if($pdfFirst)
 <h1>Colegio Santa Cecilia</h1><h2>{{ $report['title'] }} · {{ $report['filters']['from'] }} al {{ $report['filters']['to'] }}</h2>
 <p class="muted">Caja: {{ $report['filters']['register'] === 'all' ? 'Todas' : $report['filters']['register'] }} · Origen: {{ ($report['filters']['origin'] === 'all' ? 'V1 + V2' : strtoupper($report['filters']['origin'])) }} · Estado: {{ $report['filters']['status'] }}<br>Generado: {{ $report['generatedAt'] }} · {{ $report['generatedBy'] }} · Hora de El Salvador · USD</p>
+@endif
 @if (isset($report['journal']))
     <table width="100%" cellpadding="5"><thead><tr><th width="14%">CUENTA</th><th width="25%">CONCEPTO1</th><th width="37%">CONCEPTO2</th><th width="6%">CONTRA</th><th width="9%">CARGO</th><th width="9%">ABONO</th></tr></thead><tbody>
         @forelse($report['journal']['rows'] as $entry)<tr><td width="14%">{{ $entry[0] }}</td><td width="25%">{{ $entry[1] }}</td><td width="37%">{{ $entry[2] }}</td><td width="6%">{{ $entry[3] }}</td><td width="9%" class="right">{{ $entry[4] }}</td><td width="9%" class="right">{{ $entry[5] }}</td></tr>@empty<tr><td colspan="6">No hay documentos vigentes para generar partidas.</td></tr>@endforelse
-        <tr><td colspan="4"><strong>Totales</strong></td><td width="9%" class="right"><strong>{{ $money($report['journalTotal']) }}</strong></td><td width="9%" class="right"><strong>{{ $money($report['journalTotal']) }}</strong></td></tr>
+        @if($pdfLast)<tr><td colspan="4"><strong>Totales</strong></td><td width="9%" class="right"><strong>{{ $money($report['journalTotal']) }}</strong></td><td width="9%" class="right"><strong>{{ $money($report['journalTotal']) }}</strong></td></tr>@endif
     </tbody></table>
-    @if($sales)<p class="muted">Costo según el kardex de salida. Cuentas de inventario según configuración del producto.</p>@endif
+    @if($sales && $pdfLast)<p class="muted">Costo según el kardex de salida. Cuentas de inventario según configuración del producto.</p>@endif
 @else
 <table width="100%" cellpadding="4"><thead>
 @if ($sales && $accounting)
@@ -32,8 +37,10 @@
 @endforelse
 </tbody></table>
 @endif
+@if($pdfLast)
 <h2>Totales verificados</h2>
-<p>{{ count($report['rows']) }} documentos mostrados · {{ $report['summary']['unverified'] }} con importes o identidad por conciliar.<br>Total vigente: <strong>{{ $money($report['summary']['total']) }}</strong> · Cobrado neto: <strong>{{ $money($report['summary']['collected']) }}</strong>@if($sales) · Crédito pendiente al emitir: {{ $money($report['summary']['credit']) }}@endif</p>
+<p>{{ $pdfDocumentCount }} documentos mostrados · {{ $report['summary']['unverified'] }} con importes o identidad por conciliar.<br>Total vigente: <strong>{{ $money($report['summary']['total']) }}</strong> · Cobrado neto: <strong>{{ $money($report['summary']['collected']) }}</strong>@if($sales) · Crédito pendiente al emitir: {{ $money($report['summary']['credit']) }}@endif</p>
 <table width="55%" cellpadding="4"><thead><tr><th>Medio de pago</th><th class="right">Cobrado</th></tr></thead><tbody>@foreach($report['summary']['methods'] as $code => $amount)<tr><td>{{ $report['methodLabels'][$code] ?? 'Medio '.$code }}</td><td class="right">{{ $money($amount) }}</td></tr>@endforeach</tbody></table>
 <p class="muted">Los totales vigentes excluyen anulados y documentos con importes o identidad por conciliar. Los importes desconocidos se muestran como «—».@if($sales)<br>Crédito al emitir no representa el saldo actual de CXC. Las ventas gravadas conservan la base del DTE: Factura con IVA incluido y crédito fiscal sin IVA incluido.@endif</p>
 @if($report['summary']['annulled'])<p>Anulados: {{ $report['summary']['annulled'] }} · Importe original conocido: {{ $money($report['summary']['annulledAmount']) }}. No implica devolución de dinero.</p>@endif
+@endif
