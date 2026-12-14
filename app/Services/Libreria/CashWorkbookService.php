@@ -124,7 +124,7 @@ class CashWorkbookService
                         }
                         $cell = $from->getCell($coordinate);
                         if ($cell->getValue() !== null && ($cell->getDataType() !== DataType::TYPE_FORMULA
-                            || ($manual === 'sum' && $this->validCheckSum($coordinate, (string) $cell->getValue(), $layout)))) {
+                            || $this->validManualFormula($manual, $coordinate, (string) $cell->getValue(), $layout))) {
                             $to->getCell($coordinate)->setValueExplicit($cell->getValue(), $cell->getDataType());
                         }
                     }
@@ -451,7 +451,7 @@ class CashWorkbookService
             $layout = $this->checkLayout($actual->getSheetByName('Arqueo'));
             $this->expandCheckRows($expected->getSheetByName('Arqueo'), $this->checkLayout($expected->getSheetByName('Arqueo')), $layout);
         }
-        $pendingSums = [];
+        $pendingFormulas = [];
         foreach ($expected->getWorksheetIterator() as $sheet) {
             $other = $actual->getSheetByName($sheet->getTitle());
             $coordinates = array_unique([...$sheet->getCellCollection()->getCoordinates(), ...$other->getCellCollection()->getCoordinates()]);
@@ -467,15 +467,15 @@ class CashWorkbookService
                         continue;
                     }
                     if ($other->getCell($coordinate)->getDataType() === DataType::TYPE_FORMULA) {
-                        if ($manual !== 'sum' || ! $this->validCheckSum($coordinate, (string) $value, $layout)) {
-                            throw ValidationException::withMessages(['archivo' => 'Usa valores en las celdas editables. En los totales de cheques puedes usar SUMA únicamente sobre los importes de su propio bloque.']);
+                        if (! $this->validManualFormula($manual, $coordinate, (string) $value, $layout)) {
+                            throw ValidationException::withMessages(['archivo' => 'Revisa la fórmula en '.$coordinate.'. En las celdas numéricas editables puedes usar números y operaciones +, -, *, / y paréntesis, sin referencias a otras celdas. En los totales de cheques, usa SUMA únicamente sobre los importes de su propio bloque.']);
                         }
                         // Validate every input before evaluating any uploaded formula.
-                        $pendingSums[] = [$other, $coordinate];
+                        $pendingFormulas[] = [$other, $coordinate, $manual];
 
                         continue;
                     }
-                    if ($manual !== 'text' && (! is_numeric($value) || (float) $value < 0 || (float) $value > 99999999.99 || ($manual === 'integer' && floor((float) $value) !== (float) $value))) {
+                    if ($manual !== 'text' && ! $this->validManualNumber($value, $manual)) {
                         throw ValidationException::withMessages(['archivo' => 'Revisa el valor contado en '.$coordinate.'.']);
                     }
 
@@ -489,12 +489,55 @@ class CashWorkbookService
                 }
             }
         }
-        foreach ($pendingSums as [$sheet, $coordinate]) {
-            $value = $sheet->getCell($coordinate)->getCalculatedValue();
-            if (! is_numeric($value) || (float) $value < 0 || (float) $value > 99999999.99) {
-                throw ValidationException::withMessages(['archivo' => 'Revisa la suma de cheques en '.$coordinate.'.']);
+        foreach ($pendingFormulas as [$sheet, $coordinate, $manual]) {
+            try {
+                $value = $sheet->getCell($coordinate)->getCalculatedValue();
+            } catch (Exception) {
+                $value = null;
+            }
+            if (! $this->validManualNumber($value, $manual)) {
+                throw ValidationException::withMessages(['archivo' => 'Revisa el resultado de la fórmula en '.$coordinate.'. Debe ser un número no negativo'.($manual === 'integer' ? ' y entero' : '').', sin errores y dentro del límite permitido.']);
             }
         }
+    }
+
+    private function validManualNumber(mixed $value, string $manual): bool
+    {
+        return is_numeric($value) && is_finite((float) $value) && (float) $value >= 0 && (float) $value <= 99999999.99
+            && ($manual !== 'integer' || floor((float) $value) === (float) $value);
+    }
+
+    /** @param array{own: int, third: int} $layout */
+    private function validManualFormula(string $manual, string $coordinate, string $formula, array $layout): bool
+    {
+        if ($manual === 'sum') {
+            return $this->validCheckSum($coordinate, $formula, $layout);
+        }
+        if (! in_array($manual, ['integer', 'number'], true) || strlen($formula) > 256
+            || ! preg_match('/^=[0-9+*\/().\s-]+$/D', $formula)) {
+            return false;
+        }
+        preg_match_all('/[0-9]+(?:\.[0-9]*)?|\.[0-9]+|[()+*\/-]/', substr($formula, 1), $matches);
+        if (implode('', $matches[0]) !== preg_replace('/\s+/', '', substr($formula, 1))) {
+            return false;
+        }
+        $expectNumber = true;
+        $depth = 0;
+        foreach ($matches[0] as $token) {
+            if ($token === '(' && $expectNumber) {
+                $depth++;
+            } elseif ($token === ')' && ! $expectNumber && $depth > 0) {
+                $depth--;
+            } elseif (is_numeric($token) && $expectNumber) {
+                $expectNumber = false;
+            } elseif (in_array($token, ['+', '-'], true) || (! $expectNumber && in_array($token, ['*', '/'], true))) {
+                $expectNumber = true;
+            } else {
+                return false;
+            }
+        }
+
+        return ! $expectNumber && $depth === 0;
     }
 
     /** @return array{own: int, third: int} */

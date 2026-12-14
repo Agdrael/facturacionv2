@@ -251,7 +251,7 @@ test('Excel delivery preserves system totals while permitting physical counts an
     $this->post(route('libreria.arqueos.upload', $record->id), ['archivo' => cashEditedWorkbook($record, ['D48' => 1])])
         ->assertSessionHasErrors('archivo');
     expect($record->fresh()->archivos)->toHaveCount(2);
-    $this->post(route('libreria.arqueos.upload', $record->id), ['archivo' => cashEditedWorkbook($record, ['D5' => '=1+1'])])
+    $this->post(route('libreria.arqueos.upload', $record->id), ['archivo' => cashEditedWorkbook($record, ['D5' => '=D48+1'])])
         ->assertSessionHasErrors('archivo');
 });
 
@@ -274,11 +274,55 @@ test('cash workbook subtracts partial remittances and accepts counted third part
     $book->disconnectWorksheets();
     $this->post(route('libreria.arqueos.upload', $record->id), ['archivo' => $file])->assertSessionHasNoErrors();
     expect($record->fresh()->snapshot)->toBe($record->snapshot);
-    foreach ([['K13' => 1], ['K35' => -1], ['K35' => '=1+1']] as $invalid) {
+    foreach ([['K13' => 1], ['K35' => -1], ['K35' => '=K13+1']] as $invalid) {
         $this->post(route('libreria.arqueos.upload', $record->id), ['archivo' => cashEditedWorkbook($record, $invalid)])
             ->assertSessionHasErrors('archivo');
     }
 });
+
+test('Excel accepts literal arithmetic in editable numbers and preserves formulas in the delivered file', function () {
+    prepareCashControl($this);
+    $record = cashClosedRecord($this);
+    $snapshot = $record->snapshot;
+    $file = cashEditedWorkbook($record, ['E5' => '=81+3+8', 'D8' => '=(2+4)*3/2', 'D21' => '=10.50-2.25',
+        'K29' => '=5*2', 'K30' => '=20/2', 'K32' => '=SUM(K29:K31)']);
+
+    $this->post(route('libreria.arqueos.upload', $record->id), ['archivo' => $file])->assertSessionHasNoErrors();
+
+    $record->refresh();
+    expect($record->estado)->toBe('recibido');
+    expect($record->snapshot)->toBe($snapshot);
+    $book = IOFactory::load(Storage::disk('cash')->path($record->entregado_path));
+    $sheet = $book->getSheetByName('Arqueo');
+    expect($sheet->getCell('E5')->getValue())->toBe('=81+3+8');
+    expect($sheet->getCell('E5')->getCalculatedValue())->toEqual(92);
+    expect($sheet->getCell('D8')->getCalculatedValue())->toEqual(9);
+    expect($sheet->getCell('D21')->getCalculatedValue())->toEqual(8.25);
+    expect($sheet->getCell('K32')->getCalculatedValue())->toEqual(20);
+    $book->disconnectWorksheets();
+});
+
+test('Excel rejects unsafe arithmetic and invalid counted results without accepting a delivery', function (string $cell, string $formula) {
+    prepareCashControl($this);
+    $record = cashClosedRecord($this);
+
+    $this->post(route('libreria.arqueos.upload', $record->id), ['archivo' => cashEditedWorkbook($record, [$cell => $formula])])
+        ->assertSessionHasErrors('archivo');
+
+    expect($record->fresh()->entregado_path)->toBeNull();
+})->with([
+    'cell reference' => ['E5', '=A1+1'],
+    'function' => ['E5', '=SUM(81,3,8)'],
+    'external workbook' => ['E5', "='[other.xlsx]Arqueo'!A1"],
+    'division by zero' => ['E5', '=1/0'],
+    'fractional count' => ['E5', '=1/2'],
+    'negative count' => ['E5', '=1-2'],
+    'excessive count' => ['E5', '=99999999+1'],
+    'missing operand' => ['E5', '=1+'],
+    'unbalanced parentheses' => ['E5', '=(1+2'],
+    'text field' => ['C50', '=1+1'],
+    'check total' => ['K32', '=1+1'],
+]);
 
 test('cash workbook includes every recorded check when its initial detail exceeds three rows', function () {
     prepareCashControl($this);
@@ -447,6 +491,7 @@ test('refreshing revision four corrects cash and counted total while retaining m
         $sheet = $book->getSheetByName('Arqueo');
         $sheet->insertNewRowBefore(38, 2);
         $sheet->setCellValue('D5', 100);
+        $sheet->setCellValue('E5', '=81+3+8');
         $sheet->setCellValue('D21', 2);
         $sheet->setCellValue('D22', 3);
         $sheet->setCellValue('D25', 7.50);
@@ -462,10 +507,11 @@ test('refreshing revision four corrects cash and counted total while retaining m
     expect($sheet->getCell('K25')->getCalculatedValue())->toEqual(7.50);
     expect($sheet->getCell('K39')->getValue())->toEqual(10);
     expect($sheet->getCell('K40')->getValue())->toBe('=SUM(K35:K39)');
-    expect($sheet->getCell('K10')->getCalculatedValue())->toEqual(87.50);
+    expect($sheet->getCell('E5')->getValue())->toBe('=81+3+8');
+    expect($sheet->getCell('K10')->getCalculatedValue())->toEqual(547.50);
     expect($sheet->getCell('K13')->getValue())->toBe('=SUM(K10:K12)');
-    expect($sheet->getCell('K13')->getCalculatedValue())->toEqual(102.50);
-    expect($sheet->getCell('F50')->getCalculatedValue())->toEqual(115);
+    expect($sheet->getCell('K13')->getCalculatedValue())->toEqual(562.50);
+    expect($sheet->getCell('F50')->getCalculatedValue())->toEqual(575);
     expect($sheet->getCell('F47')->getValue())->toBe('EFECTIVO + CHEQUES');
     expect($book->getSheetByName('_Control')->getCell('A4')->getValue())->toBe('5');
     expect($record->estado)->toBe('pendiente_excel');
