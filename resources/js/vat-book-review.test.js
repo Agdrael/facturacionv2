@@ -67,6 +67,14 @@ test('a change between review and export reopens the live diagnosis and never sa
     assert.equal(state.busy, false);
 });
 
+test('separate summaries are downloaded as one ZIP without using the selected document extension', async () => {
+    const { state, saved } = setup([json({ ready: true, issues: [], filters }), new Response('ZIP-test', { headers: { 'content-type': 'application/zip' } })]);
+    await state.generate({ fields: { ...filters, document_type: '01', include_dte_range: '1' } });
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].filename, 'libro-iva-01-2026-12-01-2026-12-14.zip');
+    assert.match(state.notice, /archivos separados/);
+});
+
 test('rechecking recovers from connection errors in Spanish without generating a document', async () => {
     const { state, saved, calls } = setup([new TypeError('Failed to fetch'), json({ ready: true, issues: [], filters })]);
     await state.review({ fields: filters });

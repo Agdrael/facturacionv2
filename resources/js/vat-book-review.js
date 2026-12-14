@@ -107,10 +107,11 @@ export function createVatBookReview(config) {
         async download() {
             const response = await fetch(this.url(this.config.downloadUrl), { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
             const contentType = response.headers.get('content-type') || '';
-            if (!response.ok || response.redirected || !['application/pdf', 'text/csv', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'].some(type => contentType.includes(type))) throw await this.failure(response);
+            if (!response.ok || response.redirected || !['application/pdf', 'text/csv', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip'].some(type => contentType.includes(type))) throw await this.failure(response);
             const filters = new URLSearchParams(this.filters);
-            this.save(await response.blob(), `libro-iva-${filters.get('document_type')}-${filters.get('from')}-${filters.get('to')}.${filters.get('format')}`);
-            this.notice = 'Libro generado y descargado correctamente.';
+            const archive = contentType.includes('application/zip');
+            this.save(await response.blob(), `libro-iva-${filters.get('document_type')}-${filters.get('from')}-${filters.get('to')}.${archive ? 'zip' : filters.get('format')}`);
+            this.notice = archive ? 'Descarga completada: el ZIP contiene el detalle y cada resumen en archivos separados.' : 'Libro generado y descargado correctamente.';
         },
 
         save(blob, filename) {

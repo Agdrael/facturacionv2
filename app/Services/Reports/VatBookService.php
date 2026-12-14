@@ -44,6 +44,15 @@ class VatBookService
         if ($filters['document_type'] === '01') {
             usort($selected, fn (array $a, array $b): int => [$a['date'], $a['time'], $a['number'], $a['uuid']] <=> [$b['date'], $b['time'], $b['number'], $b['uuid']]);
             $daily = $this->daily($selected);
+            $dailyTotals = array_column($daily, null, 'date');
+            $withDailyTotals = [];
+            foreach ($selected as $index => $row) {
+                if (($selected[$index + 1]['date'] ?? null) !== $row['date']) {
+                    $row['dayTotal'] = array_intersect_key($dailyTotals[$row['date']], array_flip(self::AMOUNTS));
+                }
+                $withDailyTotals[] = $row;
+            }
+            $selected = $withDailyTotals;
             if (in_array($filters['include_daily_summary'] ?? false, [true, 1, '1'], true)) {
                 $summaries[] = ['title' => 'Resumen por día', 'sheet' => 'Resumen diario', 'rows' => array_map(fn (array $row): array => [CarbonImmutable::parse($row['date'])->format('d/m/Y'),
                     (string) $row['documents'], (string) $row['annulledCount'], ReceiptMoney::decimal($row['nonSubject']), ReceiptMoney::decimal($row['exempt']),
@@ -52,8 +61,9 @@ class VatBookService
             }
             if (in_array($filters['include_dte_range'] ?? false, [true, 1, '1'], true)) {
                 $summaries[] = ['title' => 'Primer y último DTE del día', 'sheet' => 'Primer y último DTE', 'rows' => array_map(fn (array $row): array => [CarbonImmutable::parse($row['date'])->format('d/m/Y'),
-                    $row['first'], $row['firstUuid'], $row['firstClient'], $row['firstConcept'], $row['last'], $row['lastUuid'], $row['lastClient'], $row['lastConcept']], $daily),
-                    'headers' => ['Fecha', 'Primer DTE', 'Primer UUID', 'Cliente del primer DTE', 'Concepto del primer DTE', 'Último DTE', 'Último UUID', 'Cliente del último DTE', 'Concepto del último DTE'], 'moneyColumns' => []];
+                    $row['first'], $row['firstUuid'], $row['last'], $row['lastUuid'], ReceiptMoney::decimal($row['nonSubject']), ReceiptMoney::decimal($row['exempt']),
+                    ReceiptMoney::decimal($row['taxed']), ReceiptMoney::decimal($row['vat']), ReceiptMoney::decimal($row['total'])], $daily),
+                    'headers' => ['Fecha', 'Primer DTE', 'Primer UUID', 'Último DTE', 'Último UUID', 'No sujeto', 'Exento', 'Gravado (IVA incluido)', 'IVA incluido', 'Total'], 'moneyColumns' => range(6, 10)];
             }
         }
 
@@ -394,6 +404,12 @@ class VatBookService
                 $values = [...$values, '0.00', ReceiptMoney::decimal($row['total'])];
             }
             $cells[] = $values;
+            if ($type === '01' && isset($row['dayTotal'])) {
+                $day = $row['dayTotal'];
+                $cells[] = ['TOTAL DEL DÍA '.CarbonImmutable::parse($row['date'])->format('d/m/Y'), ...array_fill(0, 7, ''),
+                    ReceiptMoney::decimal($day['nonSubject']), ReceiptMoney::decimal($day['exempt']), ReceiptMoney::decimal($day['taxed']),
+                    ReceiptMoney::decimal($day['vat']), '0.00', ReceiptMoney::decimal($day['total'])];
+            }
         }
 
         return ['headers' => $headers, 'rows' => $cells, 'moneyColumns' => $type === '03' ? range(8, 14) : range(9, 14)];

@@ -38,6 +38,12 @@
             <td width="5%" class="right">0.00</td><td width="6%" class="right">{{ $money($row['total']) }}</td>
         @endif
     </tr>
+    @if(!$ccf && isset($row['dayTotal']))
+        <tr class="total"><td colspan="7" width="64%">TOTAL DEL DÍA {{ $date($row['date']) }}</td>
+            @foreach(['nonSubject' => 6, 'exempt' => 6, 'taxed' => 7, 'vat' => 6] as $field => $width)<td width="{{ $width }}%" class="right" style="font-size:6pt;">{{ $money($row['dayTotal'][$field]) }}</td>@endforeach
+            <td width="5%" class="right">0.00</td><td width="6%" class="right" style="font-size:6pt;">{{ $money($row['dayTotal']['total']) }}</td>
+        </tr>
+    @endif
 @empty
     <tr><td colspan="13">No hay documentos del tipo seleccionado para este período.</td></tr>
 @endforelse
@@ -46,7 +52,7 @@
             <td colspan="6" width="56%">TOTALES</td>
             @foreach(['nonSubject' => 6, 'exempt' => 6, 'taxed' => 7, 'vat' => 5, 'retention' => 6, 'perception' => 6, 'total' => 8] as $field => $width)<td width="{{ $width }}%" class="right" style="font-size:6pt;">{{ $money($report['totals'][$field]) }}</td>@endforeach
         @else
-            <td colspan="7" width="64%">TOTALES</td>
+            <td colspan="7" width="64%">TOTAL GENERAL</td>
             @foreach(['nonSubject' => 6, 'exempt' => 6, 'taxed' => 7, 'vat' => 6] as $field => $width)<td width="{{ $width }}%" class="right" style="font-size:6pt;">{{ $money($report['totals'][$field]) }}</td>@endforeach
             <td width="5%" class="right">0.00</td><td width="6%" class="right" style="font-size:6pt;">{{ $money($report['totals']['total']) }}</td>
         @endif
@@ -66,8 +72,5 @@
         @endforeach
     </tbody></table>
 @endif
-@foreach($report['summaries'] ?? [] as $summary)
-    @include('reportes.iva-summary-pdf', ['report' => ['summary' => $summary, 'rows' => $summary['rows'], 'filters' => $report['filters']], 'pdfSummaryPageBreak' => true, 'pdfFirst' => true])
-@endforeach
 <p class="muted">{{ $report['scope'] }}@if($ccf) Las filas «No incluido» no representan importes cero.@endif<br>Fuente: comprobantes electrónicos de V1 y V2, con verificación de identidad y confirmación de Hacienda. Generado {{ $report['generatedAt'] }} por {{ $report['generatedBy'] }} · Hora de El Salvador.</p>
 @endif

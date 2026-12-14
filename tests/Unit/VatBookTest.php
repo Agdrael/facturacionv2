@@ -13,6 +13,7 @@ use Illuminate\Validation\ValidationException;
 use Laravel\WorkOS\Http\Middleware\ValidateSessionWithWorkOS;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Tests\TestCase;
 
 require_once __DIR__.'/../Fixtures/AccessDatabase.php';
@@ -124,8 +125,8 @@ test('consumer books preserve recipients and concepts and optionally summarize a
     expect($report['rows'][0])->toMatchArray(['number' => $first['identificacion']['numeroControl'], 'client' => 'Ana Rodríguez', 'concept' => 'Cuaderno']);
     expect($report['summaries'][0]['rows'])->toHaveCount(2);
     expect($report['summaries'][0]['rows'][0])->toBe(['09/12/2026', '4', '1', '0.00', '0.00', '339.00', '39.00', '339.00']);
-    expect($report['summaries'][1]['rows'][0])->toBe(['09/12/2026', $first['identificacion']['numeroControl'], $first['identificacion']['codigoGeneracion'], 'Ana Rodríguez', 'Cuaderno',
-        $last['identificacion']['numeroControl'], $last['identificacion']['codigoGeneracion'], 'José Pérez', 'Lapicero']);
+    expect($report['summaries'][1]['rows'][0])->toBe(['09/12/2026', $first['identificacion']['numeroControl'], $first['identificacion']['codigoGeneracion'],
+        $last['identificacion']['numeroControl'], $last['identificacion']['codigoGeneracion'], '0.00', '0.00', '339.00', '39.00', '339.00']);
     expect($report['table']['headers'])->not->toContain('Caja');
     expect($report['totals'])->toMatchArray(['taxed' => 45200, 'vat' => 5200, 'total' => 45200]);
     expect($report['excluded'])->toBe(['PENDIENTE' => 1, 'RECHAZADO' => 1]);
@@ -146,7 +147,55 @@ test('VAT books block conflicting copies including a copy with another issue dat
     expect(fn () => app(VatBookService::class)->build($user, vatBookFilters()))->toThrow(ValidationException::class, 'copias contradictorias');
 })->with(['date', 'amount']);
 
-test('consumer summaries are independent optional additions in every export format', function () {
+test('consumer details close every day with its own totals across PDF batches CSV and Excel', function () {
+    $user = vatBookUser($this);
+    for ($index = 0; $index < 41; $index++) {
+        storeVatBookDte(vatBookDocument(['type' => '01']), ['annulled' => $index === 40]);
+    }
+    storeVatBookDte(vatBookDocument(['type' => '01', 'date' => '2026-12-10', 'register' => 'P002']));
+    storeVatBookDte(vatBookDocument(['type' => '01', 'date' => '2026-12-10', 'register' => 'P004']));
+    $report = app(VatBookService::class)->build($user, vatBookFilters(['document_type' => '01']));
+
+    expect($report['count'])->toBe(43);
+    expect($report['rows'])->toHaveCount(43);
+    expect($report['rows'][39])->not->toHaveKey('dayTotal');
+    expect($report['rows'][40]['dayTotal'])->toMatchArray(['taxed' => 452000, 'vat' => 52000, 'total' => 452000]);
+    expect($report['rows'][42]['dayTotal'])->toMatchArray(['taxed' => 22600, 'vat' => 2600, 'total' => 22600]);
+    expect($report['totals']['total'])->toBe(474600);
+    $first = array_replace($report, ['rows' => array_slice($report['rows'], 0, 40)]);
+    $last = array_replace($report, ['rows' => array_slice($report['rows'], 40)]);
+    expect(view('reportes.iva-pdf', ['report' => $first, 'pdfLast' => false])->render())->not->toContain('TOTAL DEL DÍA');
+    $html = view('reportes.iva-pdf', ['report' => $last, 'pdfOffset' => 40, 'pdfFirst' => false])->render();
+    expect(substr_count($html, 'TOTAL DEL DÍA'))->toBe(2);
+    expect($html)->toContain('TOTAL DEL DÍA 09/12/2026')->toContain('TOTAL DEL DÍA 10/12/2026')->toContain('TOTAL GENERAL');
+    $export = app(VatBookExportService::class);
+    $stream = fopen('php://temp', 'w+');
+    $export->csv($report, $stream);
+    rewind($stream);
+    $days = [];
+    while (($line = fgetcsv($stream, null, ',', '"', '')) !== false) {
+        if (str_starts_with($line[0] ?? '', 'TOTAL DEL DÍA ')) {
+            $days[] = [$line[0], $line[13]];
+        }
+    }
+    fclose($stream);
+    expect($days)->toBe([['TOTAL DEL DÍA 09/12/2026', '4520.00'], ['TOTAL DEL DÍA 10/12/2026', '226.00']]);
+    File::ensureDirectoryExists(storage_path('framework/testing'));
+    $path = storage_path('framework/testing/consumer-day-totals.xlsx');
+    $export->xlsx($report, $path);
+    $book = IOFactory::load($path);
+    $sheet = $book->getActiveSheet();
+    expect($sheet->getCell('A48')->getValue())->toBe('TOTAL DEL DÍA 09/12/2026');
+    expect($sheet->getCell('N48')->getCalculatedValue())->toEqual(4520);
+    expect($sheet->getCell('A51')->getValue())->toBe('TOTAL DEL DÍA 10/12/2026');
+    expect($sheet->getCell('N51')->getCalculatedValue())->toEqual(226);
+    expect($sheet->getCell('A52')->getValue())->toBe('TOTAL GENERAL');
+    expect($sheet->getCell('N52')->getCalculatedValue())->toEqual(4746);
+    $book->disconnectWorksheets();
+    File::put(storage_path('framework/testing/consumer-day-totals.pdf'), $export->pdf($report));
+});
+
+test('consumer summaries are optional independent documents and are never appended to the detail', function () {
     $user = vatBookUser($this);
     storeVatBookDte(vatBookDocument(['type' => '01', 'client' => 'María Flores', 'concept' => 'Libro de lectura']));
     $service = app(VatBookService::class);
@@ -159,31 +208,90 @@ test('consumer summaries are independent optional additions in every export form
         expect(array_column($report['summaries'], 'sheet'))->toBe($sheets);
         $html = view('reportes.iva-pdf', compact('report'))->render();
         expect($html)->toContain('María Flores')->toContain('Libro de lectura');
-        expect(str_contains($html, 'Resumen por día'))->toBe($daily);
-        expect(str_contains($html, 'Primer y último DTE del día'))->toBe($range);
+        expect($html)->not->toContain('Resumen por día')->not->toContain('Primer y último DTE del día');
         $stream = fopen('php://temp', 'w+');
         $export->csv($report, $stream);
         rewind($stream);
         $csv = stream_get_contents($stream);
         fclose($stream);
         expect($csv)->toContain('María Flores')->toContain('Libro de lectura');
-        expect(str_contains($csv, 'Resumen por día'))->toBe($daily);
-        expect(str_contains($csv, 'Primer y último DTE del día'))->toBe($range);
+        expect($csv)->not->toContain('Resumen por día')->not->toContain('Primer y último DTE del día');
         $path = storage_path('framework/testing/consumer-options-'.$index.'.xlsx');
         $export->xlsx($report, $path);
         $book = IOFactory::load($path);
-        expect($book->getSheetNames())->toBe(['Consumidor final', ...$sheets]);
+        expect($book->getSheetNames())->toBe(['Consumidor final']);
         expect($book->getActiveSheet()->getCell('G7')->getValue())->toBe('María Flores');
         expect($book->getActiveSheet()->getCell('H7')->getValue())->toBe('Libro de lectura');
         $book->disconnectWorksheets();
+        foreach ($report['summaries'] as $summaryIndex => $summary) {
+            $separate = $export->summaryDocument($report, $summary);
+            expect($separate['table']['headers'])->not->toContain('Cliente del primer DTE')->not->toContain('Concepto del último DTE');
+            $summaryHtml = view('reportes.iva-summary-pdf', ['report' => $separate])->render();
+            expect($summaryHtml)->toContain($summary['title'])->toContain('TOTAL GENERAL')->not->toContain('María Flores')->not->toContain('Libro de lectura');
+            $summaryPath = storage_path('framework/testing/consumer-summary-'.$index.'-'.$summaryIndex.'.xlsx');
+            $export->xlsx($separate, $summaryPath);
+            $book = IOFactory::load($summaryPath);
+            expect($book->getSheetNames())->toBe([$summary['sheet']]);
+            $book->disconnectWorksheets();
+        }
         if ($daily && $range) {
-            File::put(storage_path('framework/testing/consumer-options.pdf'), $export->pdf($report));
+            File::put(storage_path('framework/testing/consumer-options.pdf'), $export->pdf($export->summaryDocument($report, $report['summaries'][1])));
         }
     }
     $this->getJson(route('contaduria.reportes.libro-iva.revisar', vatBookFilters(['document_type' => '01', 'include_daily_summary' => 'invalid'])))->assertUnprocessable()->assertJsonValidationErrors('include_daily_summary');
     $this->getJson(route('contaduria.reportes.libro-iva.revisar', vatBookFilters(['include_daily_summary' => 1, 'include_dte_range' => 1])))->assertOk()
         ->assertJsonMissingPath('filters.include_daily_summary')->assertJsonMissingPath('filters.include_dte_range');
 });
+
+test('selected consumer summaries download in separate PDF CSV and Excel files inside a ZIP', function (string $format) {
+    $user = vatBookUser($this);
+    storeVatBookDte(vatBookDocument(['type' => '01', 'client' => 'María Flores', 'concept' => 'Libro de lectura']));
+    $filters = vatBookFilters(['document_type' => '01', 'format' => $format, 'include_daily_summary' => true, 'include_dte_range' => true]);
+    $report = app(VatBookService::class)->build($user, $filters);
+    $path = app(VatBookExportService::class)->archive($report);
+    $zip = new ZipArchive;
+    expect($zip->open($path))->toBeTrue();
+    try {
+        expect($zip->numFiles)->toBe(3);
+        foreach (['detalle', 'resumen-diario', 'primer-ultimo-dte'] as $index => $name) {
+            $entry = 'libro-iva-01-2026-12-01-2026-12-14-'.$name.'.'.$format;
+            $bytes = $zip->getFromName($entry);
+            expect($bytes)->toBeString();
+            File::ensureDirectoryExists(storage_path('framework/testing'));
+            $file = storage_path('framework/testing/separate-'.$name.'.'.$format);
+            File::put($file, $bytes);
+            if ($format === 'pdf') {
+                expect($bytes)->toStartWith('%PDF-');
+            } elseif ($format === 'csv') {
+                expect($bytes)->toContain('113.00');
+                if ($name === 'detalle') {
+                    expect($bytes)->toContain('María Flores')->not->toContain('Primer DTE');
+                } else {
+                    expect($bytes)->not->toContain('María Flores')->not->toContain('Libro de lectura');
+                }
+                if ($name === 'primer-ultimo-dte') {
+                    expect($bytes)->toContain('Primer DTE')->toContain('Último DTE')->toContain('Gravado (IVA incluido)')->toContain('Exento');
+                }
+            } else {
+                $book = IOFactory::load($file);
+                expect($book->getSheetNames())->toBe([['Consumidor final', 'Resumen diario', 'Primer y último DTE'][$index]]);
+                if ($name === 'primer-ultimo-dte') {
+                    expect($book->getActiveSheet()->getCell('J4')->getCalculatedValue())->toEqual(113);
+                    expect($book->getActiveSheet()->getCell('J5')->getCalculatedValue())->toEqual(113);
+                }
+                $book->disconnectWorksheets();
+            }
+        }
+    } finally {
+        $zip->close();
+        unlink($path);
+    }
+    $response = $this->get(route('contaduria.reportes.libro-iva', $filters))->assertOk()->assertDownload()->assertHeader('Content-Type', 'application/zip');
+    $download = $response->baseResponse;
+    expect($download)->toBeInstanceOf(BinaryFileResponse::class);
+    $response->assertHeader('Content-Length', (string) filesize($download->getFile()->getPathname()));
+    unlink($download->getFile()->getPathname());
+})->with(['pdf', 'csv', 'xlsx']);
 
 test('VAT books reject fiscal totals that cannot be reconciled instead of estimating tax', function () {
     $user = vatBookUser($this);

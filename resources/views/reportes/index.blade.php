@@ -176,13 +176,13 @@
                     </div>
                     <x-catalog-select scope="vat-book" name="format" label="Formato de descarga" :options="$formats" :value="$previous('format', 'pdf')" :required="true" />
                     <fieldset x-cloak x-show="documentType === '01'" class="space-y-3 rounded-xl border border-zinc-200 p-4">
-                        <legend class="px-1 text-sm font-semibold">Resúmenes adicionales (opcionales)</legend>
+                        <legend class="px-1 text-sm font-semibold">Resúmenes en archivos separados (opcionales)</legend>
                         <flux:checkbox name="include_daily_summary" value="1" label="Resumen por día" :checked="in_array(old('include_daily_summary'), [true, 1, '1'], true)" x-bind:disabled="documentType !== '01' || busy" />
                         <flux:checkbox name="include_dte_range" value="1" label="Primer y último DTE del día" :checked="in_array(old('include_dte_range'), [true, 1, '1'], true)" x-bind:disabled="documentType !== '01' || busy" />
-                        <p class="text-xs leading-5 text-zinc-500">Se agregan al final del detalle. Cada día reúne todas las cajas; el primero y el último se determinan por la hora de emisión.</p>
+                        <p class="text-xs leading-5 text-zinc-500">Si seleccionas resúmenes, recibirás un ZIP con el detalle y cada resumen en su propio archivo, en el formato elegido. Cada día reúne todas las cajas; el primero y el último se determinan por la hora de emisión.</p>
                     </fieldset>
                     <div class="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs leading-6 text-zinc-500">
-                        <p><strong class="text-brand-ink">Consumidor final:</strong> detalle por DTE, con cliente y conceptos. Puedes agregar los resúmenes que necesites.</p>
+                        <p><strong class="text-brand-ink">Consumidor final:</strong> detalle por DTE, con cliente y conceptos. Los resúmenes seleccionados se generan como documentos independientes.</p>
                         <p><strong class="text-brand-ink">Contribuyentes:</strong> detalle por documento y cuadro final de operaciones de ventas 01 y 03.</p>
                         <p>Se utilizan los comprobantes electrónicos confirmados por Hacienda. Los anulados se identifican sin sumar; pendientes y rechazados se excluyen. Esta etapa no incluye notas de crédito, débito ni exportaciones.</p>
                         @if(config('services.factec.environment', '00') !== '01')<p class="font-semibold text-amber-700">Ambiente de pruebas: este libro no utiliza documentos de producción.</p>@endif

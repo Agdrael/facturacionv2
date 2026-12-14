@@ -8,7 +8,9 @@ use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use RuntimeException;
 use TCPDF;
+use ZipArchive;
 
 class VatBookExportService extends ReportExportService
 {
@@ -20,11 +22,115 @@ class VatBookExportService extends ReportExportService
     }
 
     /** @param array<string, mixed> $report
+     * @param array<string, mixed> $summary
+     * @return array<string, mixed> */
+    public function summaryDocument(array $report, array $summary): array
+    {
+        $totalRow = array_fill(0, count($summary['headers']), '');
+        $totalRow[0] = 'TOTAL GENERAL';
+        $fields = ['nonSubject', 'exempt', 'taxed', 'vat', 'total'];
+        foreach ($summary['moneyColumns'] as $index => $column) {
+            $totalRow[$column - 1] = ReceiptMoney::decimal($report['totals'][$fields[$index]]);
+        }
+
+        return [...$report, 'title' => $summary['title'], 'standaloneSummary' => true,
+            'summary' => [...$summary, 'totalRow' => array_values($totalRow)], 'rows' => $summary['rows'],
+            'table' => ['headers' => $summary['headers'], 'rows' => $summary['rows'], 'moneyColumns' => $summary['moneyColumns']], 'summaries' => []];
+    }
+
+    /** @param array<string, mixed> $report */
+    public function archive(array $report): string
+    {
+        $format = $report['filters']['format'];
+        if (! in_array($format, ['pdf', 'csv', 'xlsx'], true)) {
+            throw new RuntimeException('Selecciona un formato válido para los reportes.');
+        }
+        $target = $this->temporaryFile();
+        $files = [];
+        $zip = new ZipArchive;
+        $opened = false;
+        $complete = false;
+        try {
+            if ($zip->open($target, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+                throw new RuntimeException('No se pudo preparar la descarga de reportes.');
+            }
+            $opened = true;
+            $documents = ['detalle' => $report];
+            foreach ($report['summaries'] ?? [] as $summary) {
+                $key = $summary['sheet'] === 'Resumen diario' ? 'resumen-diario' : 'primer-ultimo-dte';
+                $documents[$key] = $this->summaryDocument($report, $summary);
+            }
+            $prefix = 'libro-iva-'.$report['filters']['document_type'].'-'.$report['filters']['from'].'-'.$report['filters']['to'];
+            foreach ($documents as $key => $document) {
+                $file = $this->temporaryFile();
+                $files[] = $file;
+                if ($format === 'xlsx') {
+                    $this->xlsx($document, $file);
+                } elseif ($format === 'pdf') {
+                    if (file_put_contents($file, $this->pdf($document)) === false) {
+                        throw new RuntimeException('No se pudo guardar el PDF para su descarga.');
+                    }
+                } else {
+                    $stream = fopen($file, 'wb');
+                    if ($stream === false) {
+                        throw new RuntimeException('No se pudo preparar el CSV para su descarga.');
+                    }
+                    try {
+                        $this->csv($document, $stream);
+                    } finally {
+                        fclose($stream);
+                    }
+                }
+                if (! $zip->addFile($file, $prefix.'-'.$key.'.'.$format)) {
+                    throw new RuntimeException('No se pudo añadir un documento a la descarga.');
+                }
+            }
+            $closed = $zip->close();
+            $opened = false;
+            if (! $closed) {
+                throw new RuntimeException('No se pudo completar la descarga de reportes.');
+            }
+            clearstatcache(true, $target);
+            $complete = true;
+
+            return $target;
+        } finally {
+            if ($opened) {
+                $zip->close();
+            }
+            foreach ($files as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+            if (! $complete && is_file($target)) {
+                unlink($target);
+            }
+        }
+    }
+
+    private function temporaryFile(): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'vat-book-');
+        if ($path === false) {
+            throw new RuntimeException('No hay almacenamiento temporal disponible para generar el reporte.');
+        }
+
+        return $path;
+    }
+
+    /** @param array<string, mixed> $report
      * @param resource $stream */
     public function csv(array $report, $stream): void
     {
         parent::csv($report, $stream);
-        $this->csvLine($stream, ['TOTALES', '', '', ...array_fill(0, count($report['table']['headers']) - 3, '')]);
+        if (isset($report['standaloneSummary'])) {
+            $this->csvLine($stream, $report['summary']['totalRow']);
+            $this->csvLine($stream, [$report['scope']]);
+
+            return;
+        }
+        $this->csvLine($stream, [$report['filters']['document_type'] === '01' ? 'TOTAL GENERAL' : 'TOTALES', '', '', ...array_fill(0, count($report['table']['headers']) - 3, '')]);
         $this->csvLine($stream, ['Concepto', 'No sujeto', 'Exento', 'Gravado', 'IVA', 'Retención', 'Percepción', 'Total']);
         $this->csvLine($stream, ['Totales del libro', ...array_map(ReceiptMoney::decimal(...), array_values($report['totals']))]);
         if ($report['filters']['document_type'] === '03') {
@@ -32,13 +138,6 @@ class VatBookExportService extends ReportExportService
             $this->csvLine($stream, ['Operación', 'Propias: valor neto', 'Propias: débito fiscal', 'A cta de terceros: valor neto', 'A cta de terceros: débito fiscal', 'IVA retenido']);
             foreach ($report['operations'] as $operation) {
                 $this->csvLine($stream, [$operation['label'], ...array_map(fn (?int $value): string => $value === null ? 'No incluido' : ReceiptMoney::decimal($value), array_values($operation['values']))]);
-            }
-        }
-        foreach ($report['summaries'] ?? [] as $summary) {
-            $this->csvLine($stream, [$summary['title']]);
-            $this->csvLine($stream, $summary['headers']);
-            foreach ($summary['rows'] as $row) {
-                $this->csvLine($stream, $row);
             }
         }
         $this->csvLine($stream, [$report['scope']]);
@@ -67,13 +166,7 @@ class VatBookExportService extends ReportExportService
         $pdf->SetTitle($report['title']);
         $pdf->SetFont('dejavusans', '', 7);
         $pdf->AddPage();
-        $main = $report;
-        $main['summaries'] = [];
-        $this->writePdfRows($pdf, 'reportes.iva-pdf', $main);
-        foreach ($report['summaries'] ?? [] as $summary) {
-            $pdf->AddPage();
-            $this->writePdfRows($pdf, 'reportes.iva-summary-pdf', ['summary' => $summary, 'rows' => $summary['rows'], 'filters' => $report['filters']]);
-        }
+        $this->writePdfRows($pdf, isset($report['standaloneSummary']) ? 'reportes.iva-summary-pdf' : 'reportes.iva-pdf', $report);
 
         return $pdf->Output('', 'S');
     }
@@ -85,6 +178,14 @@ class VatBookExportService extends ReportExportService
         $book = new Spreadsheet;
         try {
             $book->getProperties()->setCreator('Facturación V2')->setTitle($report['title']);
+            if (isset($report['standaloneSummary'])) {
+                $this->summarySheet($book, $report['summary'], $report);
+                $book->removeSheetByIndex(0);
+                $book->setActiveSheetIndex(0);
+                (new Xlsx($book))->save($target);
+
+                return;
+            }
             $sheet = $book->getActiveSheet()->setTitle($report['filters']['document_type'] === '03' ? 'Contribuyentes' : 'Consumidor final');
             $table = $report['table'];
             $last = Coordinate::stringFromColumnIndex(count($table['headers']));
@@ -102,10 +203,16 @@ class VatBookExportService extends ReportExportService
                 foreach ($row as $column => $value) {
                     $sheet->setCellValueExplicit([$column + 1, $index + 7], $value ?? '', in_array($column + 1, $table['moneyColumns'], true) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING);
                 }
+                if ($report['filters']['document_type'] === '01' && str_starts_with($row[0] ?? '', 'TOTAL DEL DÍA ')) {
+                    $line = $index + 7;
+                    $sheet->mergeCells('A'.$line.':H'.$line);
+                    $sheet->getStyle('A'.$line.':'.$last.$line)->getFont()->setBold(true);
+                    $sheet->getStyle('A'.$line.':'.$last.$line)->getFill()->setFillType('solid')->getStartColor()->setARGB('FFEEEEEE');
+                }
             }
             $end = count($table['rows']) + 7;
             $firstMoney = $table['moneyColumns'][0];
-            $sheet->setCellValueExplicit('A'.$end, 'TOTALES', DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit('A'.$end, $report['filters']['document_type'] === '01' ? 'TOTAL GENERAL' : 'TOTALES', DataType::TYPE_STRING);
             $fields = $report['filters']['document_type'] === '03' ? ['nonSubject', 'exempt', 'taxed', 'vat', 'retention', 'perception', 'total'] : ['nonSubject', 'exempt', 'taxed', 'vat', 'export', 'total'];
             foreach ($fields as $index => $field) {
                 $sheet->setCellValueExplicit([$firstMoney + $index, $end], ReceiptMoney::decimal($report['totals'][$field] ?? 0), DataType::TYPE_NUMERIC);
@@ -144,9 +251,6 @@ class VatBookExportService extends ReportExportService
                 $summary->getRowDimension(2)->setRowHeight(30);
                 $summary->freezePane('B5');
             }
-            foreach ($report['summaries'] ?? [] as $extra) {
-                $this->summarySheet($book, $extra);
-            }
             $book->setActiveSheetIndex(0);
             (new Xlsx($book))->save($target);
         } finally {
@@ -154,12 +258,14 @@ class VatBookExportService extends ReportExportService
         }
     }
 
-    /** @param array<string, mixed> $summary */
-    private function summarySheet(Spreadsheet $book, array $summary): void
+    /** @param array<string, mixed> $summary
+     * @param array<string, mixed> $report */
+    private function summarySheet(Spreadsheet $book, array $summary, array $report): void
     {
         $sheet = $book->createSheet()->setTitle($summary['sheet']);
         $last = Coordinate::stringFromColumnIndex(count($summary['headers']));
         $sheet->mergeCells('A1:'.$last.'1')->setCellValueExplicit('A1', $summary['title'].' · Todas las cajas', DataType::TYPE_STRING);
+        $sheet->mergeCells('A2:'.$last.'2')->setCellValueExplicit('A2', ($report['issuer']['nombre'] ?? '').' · NRC '.($report['issuer']['nrc'] ?? '').' · Del '.$report['filters']['from'].' al '.$report['filters']['to'].' · USD', DataType::TYPE_STRING);
         foreach ($summary['headers'] as $index => $header) {
             $sheet->setCellValueExplicit([$index + 1, 3], $header, DataType::TYPE_STRING);
             $sheet->getColumnDimensionByColumn($index + 1)->setWidth(in_array($index + 1, $summary['moneyColumns'], true) ? 20 : 34);
@@ -169,8 +275,13 @@ class VatBookExportService extends ReportExportService
                 $sheet->setCellValueExplicit([$column + 1, $index + 4], $value, in_array($column + 1, $summary['moneyColumns'], true) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING);
             }
         }
-        $end = max(4, count($summary['rows']) + 3);
+        $end = count($summary['rows']) + 4;
+        foreach ($summary['totalRow'] as $column => $value) {
+            $sheet->setCellValueExplicit([$column + 1, $end], $value, in_array($column + 1, $summary['moneyColumns'], true) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING);
+        }
+        $sheet->mergeCells('A'.$end.':'.Coordinate::stringFromColumnIndex($summary['moneyColumns'][0] - 1).$end);
         $this->style($sheet, $last, $end, 3);
+        $sheet->getStyle('A'.$end.':'.$last.$end)->getFont()->setBold(true);
         foreach ($summary['moneyColumns'] as $column) {
             $name = Coordinate::stringFromColumnIndex($column);
             $sheet->getStyle($name.'4:'.$name.$end)->getNumberFormat()->setFormatCode('#,##0.00');

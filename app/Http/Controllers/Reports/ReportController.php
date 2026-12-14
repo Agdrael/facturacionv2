@@ -17,6 +17,7 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ReportController extends Controller
@@ -53,11 +54,17 @@ class ReportController extends Controller
         return $this->respond($report, $format, $filename, $export);
     }
 
-    public function vatBook(DownloadVatBookRequest $request, VatBookService $reports, VatBookExportService $export): Response|StreamedResponse
+    public function vatBook(DownloadVatBookRequest $request, VatBookService $reports, VatBookExportService $export): Response|StreamedResponse|BinaryFileResponse
     {
         $report = $reports->build($request->user(), $request->validated());
         $format = $request->validated('format');
         $filename = 'libro-iva-'.$report['filters']['document_type'].'-'.$report['filters']['from'].'-'.$report['filters']['to'].'.'.$format;
+        if ($report['summaries'] !== []) {
+            $path = $export->archive($report);
+            $filename = 'libro-iva-'.$report['filters']['document_type'].'-'.$report['filters']['from'].'-'.$report['filters']['to'].'.zip';
+
+            return response()->download($path, $filename, ['Content-Type' => 'application/zip', 'Cache-Control' => 'private, no-store'])->deleteFileAfterSend(true);
+        }
 
         return $this->respond($report, $format, $filename, $export);
     }
