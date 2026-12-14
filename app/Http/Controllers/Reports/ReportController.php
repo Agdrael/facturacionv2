@@ -6,10 +6,13 @@ use App\Http\Controllers\Controller;
 use App\Http\Middleware\ResolvePuntoVentaById;
 use App\Http\Requests\Reports\DownloadInventoryReportRequest;
 use App\Http\Requests\Reports\DownloadReportRequest;
+use App\Http\Requests\Reports\DownloadVatBookRequest;
 use App\Services\Reports\AccountingReportService;
 use App\Services\Reports\DocumentReportService;
 use App\Services\Reports\InventoryReportService;
 use App\Services\Reports\ReportExportService;
+use App\Services\Reports\VatBookExportService;
+use App\Services\Reports\VatBookService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -45,6 +48,15 @@ class ReportController extends Controller
         $report = $reports->build($request->user(), $request->validated('property'));
         $format = $request->validated('format');
         $filename = 'InventarioCuentas_'.$report['inventory']['property'].'_'.str_replace(['-', ':', ' '], ['', '', '_'], $report['generatedAt']).'.'.$format;
+
+        return $this->respond($report, $format, $filename, $export);
+    }
+
+    public function vatBook(DownloadVatBookRequest $request, VatBookService $reports, VatBookExportService $export): Response|StreamedResponse
+    {
+        $report = $reports->build($request->user(), $request->validated());
+        $format = $request->validated('format');
+        $filename = 'libro-iva-'.$report['filters']['document_type'].'-'.$report['filters']['from'].'-'.$report['filters']['to'].'.'.$format;
 
         return $this->respond($report, $format, $filename, $export);
     }
