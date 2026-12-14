@@ -28,6 +28,8 @@ class DownloadVatBookRequest extends FormRequest
             'to' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.now('America/El_Salvador')->toDateString()],
             'document_type' => ['required', Rule::in(['01', '03'])],
             'format' => ['required', Rule::in(['pdf', 'csv', 'xlsx'])],
+            'include_daily_summary' => ['exclude_unless:document_type,01', 'sometimes', 'boolean'],
+            'include_dte_range' => ['exclude_unless:document_type,01', 'sometimes', 'boolean'],
         ];
     }
 

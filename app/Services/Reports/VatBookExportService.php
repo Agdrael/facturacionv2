@@ -34,6 +34,13 @@ class VatBookExportService extends ReportExportService
                 $this->csvLine($stream, [$operation['label'], ...array_map(fn (?int $value): string => $value === null ? 'No incluido' : ReceiptMoney::decimal($value), array_values($operation['values']))]);
             }
         }
+        foreach ($report['summaries'] ?? [] as $summary) {
+            $this->csvLine($stream, [$summary['title']]);
+            $this->csvLine($stream, $summary['headers']);
+            foreach ($summary['rows'] as $row) {
+                $this->csvLine($stream, $row);
+            }
+        }
         $this->csvLine($stream, [$report['scope']]);
         $this->csvLine($stream, ['Ambiente', $report['environment'], 'Pendientes excluidos', (string) $report['excluded']['PENDIENTE'], 'Rechazados excluidos', (string) $report['excluded']['RECHAZADO']]);
     }
@@ -131,11 +138,39 @@ class VatBookExportService extends ReportExportService
                 $summary->getRowDimension(2)->setRowHeight(30);
                 $summary->freezePane('B5');
             }
+            foreach ($report['summaries'] ?? [] as $extra) {
+                $this->summarySheet($book, $extra);
+            }
             $book->setActiveSheetIndex(0);
             (new Xlsx($book))->save($target);
         } finally {
             $book->disconnectWorksheets();
         }
+    }
+
+    /** @param array<string, mixed> $summary */
+    private function summarySheet(Spreadsheet $book, array $summary): void
+    {
+        $sheet = $book->createSheet()->setTitle($summary['sheet']);
+        $last = Coordinate::stringFromColumnIndex(count($summary['headers']));
+        $sheet->mergeCells('A1:'.$last.'1')->setCellValueExplicit('A1', $summary['title'].' · Todas las cajas', DataType::TYPE_STRING);
+        foreach ($summary['headers'] as $index => $header) {
+            $sheet->setCellValueExplicit([$index + 1, 3], $header, DataType::TYPE_STRING);
+            $sheet->getColumnDimensionByColumn($index + 1)->setWidth(in_array($index + 1, $summary['moneyColumns'], true) ? 20 : 34);
+        }
+        foreach ($summary['rows'] as $index => $row) {
+            foreach ($row as $column => $value) {
+                $sheet->setCellValueExplicit([$column + 1, $index + 4], $value, in_array($column + 1, $summary['moneyColumns'], true) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING);
+            }
+        }
+        $end = max(4, count($summary['rows']) + 3);
+        $this->style($sheet, $last, $end, 3);
+        foreach ($summary['moneyColumns'] as $column) {
+            $name = Coordinate::stringFromColumnIndex($column);
+            $sheet->getStyle($name.'4:'.$name.$end)->getNumberFormat()->setFormatCode('#,##0.00');
+        }
+        $sheet->freezePane('B4');
+        $sheet->getPageSetup()->setRowsToRepeatAtTopByStartAndEnd(1, 3);
     }
 
     private function style(Worksheet $sheet, string $last, int $end, int $header): void

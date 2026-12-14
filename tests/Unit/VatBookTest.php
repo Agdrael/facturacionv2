@@ -57,12 +57,12 @@ function vatBookDocument(array $options = []): array
 
     return [
         'identificacion' => ['ambiente' => $options['environment'] ?? '01', 'tipoDte' => $type, 'fecEmi' => $options['date'] ?? '2026-12-09',
-            'horEmi' => '08:00:00', 'codigoGeneracion' => $options['uuid'] ?? Str::upper((string) Str::uuid()),
+            'horEmi' => $options['time'] ?? '08:00:00', 'codigoGeneracion' => $options['uuid'] ?? Str::upper((string) Str::uuid()),
             'numeroControl' => 'DTE-'.$type.'-S004'.($options['register'] ?? 'P001').'-'.str_pad((string) $number, 15, '0', STR_PAD_LEFT)],
         'emisor' => ['nit' => '05113004570014', 'nrc' => '406023', 'nombre' => 'Asociación Institución Salesiana'],
         'receptor' => ['nombre' => $options['client'] ?? 'Cliente de prueba', 'nrc' => $type === '03' ? '0123456' : null],
         'ventaTercero' => $options['thirdParty'] ?? null,
-        'cuerpoDocumento' => [['descripcion' => 'Servicio de prueba', 'cantidad' => 1, 'ventaGravada' => $taxed, 'ventaExenta' => 0, 'ventaNoSuj' => 0]],
+        'cuerpoDocumento' => [['descripcion' => $options['concept'] ?? 'Servicio de prueba', 'cantidad' => 1, 'ventaGravada' => $taxed, 'ventaExenta' => 0, 'ventaNoSuj' => 0]],
         'resumen' => array_replace(['totalNoSuj' => 0, 'totalExenta' => 0, 'totalGravada' => $taxed, 'totalIva' => $type === '01' ? 13 : null,
             'tributos' => $type === '03' ? [['codigo' => '20', 'valor' => 13]] : null, 'ivaRete1' => 0, 'ivaPerci1' => 0,
             'montoTotalOperacion' => 113, 'totalPagar' => 113], $options['summary'] ?? []),
@@ -103,26 +103,30 @@ test('VAT books deduplicate fiscal copies and distinguish VAT included in 01 fro
     Http::assertNothingSent();
 });
 
-test('consumer books summarize each day and point of sale and preserve first last and annulled identities', function () {
+test('consumer books preserve recipients and concepts and optionally summarize all registers together by issue time', function () {
     $user = vatBookUser($this);
-    $first = vatBookDocument(['type' => '01', 'sequence' => 1]);
-    $last = vatBookDocument(['type' => '01', 'sequence' => 8]);
+    $first = vatBookDocument(['type' => '01', 'sequence' => 1, 'client' => 'Ana Rodríguez', 'concept' => 'Cuaderno', 'time' => '08:00:00']);
+    $last = vatBookDocument(['type' => '01', 'register' => 'P004', 'sequence' => 2, 'client' => 'José Pérez', 'concept' => 'Lapicero', 'time' => '16:00:00']);
     storeVatBookDte($last);
     storeVatBookDte($first);
-    storeVatBookDte(vatBookDocument(['type' => '01', 'sequence' => 9]), ['annulled' => true]);
-    storeVatBookDte(vatBookDocument(['type' => '01', 'register' => 'P004']));
+    storeVatBookDte(vatBookDocument(['type' => '01', 'sequence' => 9, 'time' => '15:00:00']), ['annulled' => true]);
+    storeVatBookDte(vatBookDocument(['type' => '01', 'sequence' => 8, 'time' => '12:00:00']));
     storeVatBookDte(vatBookDocument(['type' => '01', 'date' => '2026-12-10']));
     storeVatBookDte(vatBookDocument(['type' => '01', 'date' => '2026-12-11']), ['pending' => true]);
     storeVatBookDte(vatBookDocument(['type' => '01', 'date' => '2026-12-12']), ['state' => 'RECHAZADO']);
     storeVatBookDte(vatBookDocument(['type' => '01', 'environment' => '00']));
     storeVatBookDte(vatBookDocument(['type' => '11']));
-    $report = app(VatBookService::class)->build($user, vatBookFilters(['document_type' => '01']));
+    $report = app(VatBookService::class)->build($user, vatBookFilters(['document_type' => '01', 'include_daily_summary' => true, 'include_dte_range' => true]));
 
-    expect($report['rows'])->toHaveCount(3);
+    expect($report['rows'])->toHaveCount(5);
     expect($report['count'])->toBe(5);
     expect($report['annulled'])->toBe(1);
-    expect($report['rows'][0])->toMatchArray(['first' => $first['identificacion']['numeroControl'], 'firstUuid' => $first['identificacion']['codigoGeneracion'],
-        'last' => 'DTE-01-S004P001-000000000000009', 'documents' => 3, 'annulledCount' => 1, 'taxed' => 22600, 'vat' => 2600]);
+    expect($report['rows'][0])->toMatchArray(['number' => $first['identificacion']['numeroControl'], 'client' => 'Ana Rodríguez', 'concept' => 'Cuaderno']);
+    expect($report['summaries'][0]['rows'])->toHaveCount(2);
+    expect($report['summaries'][0]['rows'][0])->toBe(['09/12/2026', '4', '1', '0.00', '0.00', '339.00', '39.00', '339.00']);
+    expect($report['summaries'][1]['rows'][0])->toBe(['09/12/2026', $first['identificacion']['numeroControl'], $first['identificacion']['codigoGeneracion'], 'Ana Rodríguez', 'Cuaderno',
+        $last['identificacion']['numeroControl'], $last['identificacion']['codigoGeneracion'], 'José Pérez', 'Lapicero']);
+    expect($report['table']['headers'])->not->toContain('Caja');
     expect($report['totals'])->toMatchArray(['taxed' => 45200, 'vat' => 5200, 'total' => 45200]);
     expect($report['excluded'])->toBe(['PENDIENTE' => 1, 'RECHAZADO' => 1]);
 });
@@ -141,6 +145,45 @@ test('VAT books block conflicting copies including a copy with another issue dat
 
     expect(fn () => app(VatBookService::class)->build($user, vatBookFilters()))->toThrow(ValidationException::class, 'copias contradictorias');
 })->with(['date', 'amount']);
+
+test('consumer summaries are independent optional additions in every export format', function () {
+    $user = vatBookUser($this);
+    storeVatBookDte(vatBookDocument(['type' => '01', 'client' => 'María Flores', 'concept' => 'Libro de lectura']));
+    $service = app(VatBookService::class);
+    $export = app(VatBookExportService::class);
+    File::ensureDirectoryExists(storage_path('framework/testing'));
+    foreach ([[false, false, []], [true, false, ['Resumen diario']], [false, true, ['Primer y último DTE']], [true, true, ['Resumen diario', 'Primer y último DTE']]] as $index => [$daily, $range, $sheets]) {
+        $filters = vatBookFilters(['document_type' => '01', 'include_daily_summary' => $daily, 'include_dte_range' => $range]);
+        $report = $service->build($user, $filters);
+        expect($report['rows'])->toHaveCount(1);
+        expect(array_column($report['summaries'], 'sheet'))->toBe($sheets);
+        $html = view('reportes.iva-pdf', compact('report'))->render();
+        expect($html)->toContain('María Flores')->toContain('Libro de lectura');
+        expect(str_contains($html, 'Resumen por día'))->toBe($daily);
+        expect(str_contains($html, 'Primer y último DTE del día'))->toBe($range);
+        $stream = fopen('php://temp', 'w+');
+        $export->csv($report, $stream);
+        rewind($stream);
+        $csv = stream_get_contents($stream);
+        fclose($stream);
+        expect($csv)->toContain('María Flores')->toContain('Libro de lectura');
+        expect(str_contains($csv, 'Resumen por día'))->toBe($daily);
+        expect(str_contains($csv, 'Primer y último DTE del día'))->toBe($range);
+        $path = storage_path('framework/testing/consumer-options-'.$index.'.xlsx');
+        $export->xlsx($report, $path);
+        $book = IOFactory::load($path);
+        expect($book->getSheetNames())->toBe(['Consumidor final', ...$sheets]);
+        expect($book->getActiveSheet()->getCell('G7')->getValue())->toBe('María Flores');
+        expect($book->getActiveSheet()->getCell('H7')->getValue())->toBe('Libro de lectura');
+        $book->disconnectWorksheets();
+        if ($daily && $range) {
+            File::put(storage_path('framework/testing/consumer-options.pdf'), $export->pdf($report));
+        }
+    }
+    $this->getJson(route('contaduria.reportes.libro-iva.revisar', vatBookFilters(['document_type' => '01', 'include_daily_summary' => 'invalid'])))->assertUnprocessable()->assertJsonValidationErrors('include_daily_summary');
+    $this->getJson(route('contaduria.reportes.libro-iva.revisar', vatBookFilters(['include_daily_summary' => 1, 'include_dte_range' => 1])))->assertOk()
+        ->assertJsonMissingPath('filters.include_daily_summary')->assertJsonMissingPath('filters.include_dte_range');
+});
 
 test('VAT books reject fiscal totals that cannot be reconciled instead of estimating tax', function () {
     $user = vatBookUser($this);
@@ -194,7 +237,7 @@ test('VAT books export matching totals in PDF CSV and Excel with a final operati
     File::put($base.'.csv', $csv);
     $export->xlsx($report, $base.'.xlsx');
     $book = IOFactory::load($base.'.xlsx');
-    expect($book->getActiveSheet()->getCell($type === '03' ? 'N7' : 'Q7')->getCalculatedValue())->toEqual(113);
+    expect($book->getActiveSheet()->getCell('N7')->getCalculatedValue())->toEqual(113);
     if ($type === '03') {
         expect($book->getSheetNames())->toBe(['Contribuyentes', 'Resumen de operaciones']);
         expect($book->getActiveSheet()->getCell('G7')->getDataType())->toBe(DataType::TYPE_STRING);
@@ -216,4 +259,91 @@ test('VAT books keep an empty period explicit and allow production documents to 
     expect($report['totals']['total'])->toBe(0);
     expect(view('reportes.iva-pdf', compact('report'))->render())->toContain('No hay documentos del tipo seleccionado');
     expect(DB::connection('dtesantacecilia')->table('public.dte_json')->count())->toBe(0);
+});
+
+test('VAT review lists every inconsistent DTE with precise stored comparisons and blocks direct exports', function () {
+    vatBookUser($this);
+    $first = vatBookDocument();
+    $firstId = storeVatBookDte($first, ['uuid' => Str::upper((string) Str::uuid())]);
+    $second = vatBookDocument(['type' => '01', 'summary' => ['totalIva' => null]]);
+    $secondId = storeVatBookDte($second);
+    $third = vatBookDocument();
+    $thirdId = storeVatBookDte($third);
+    $db = DB::connection('dtesantacecilia');
+    $reply = json_decode($db->table('public.dte_json')->where('id', $thirdId)->value('respuesta2'), true);
+    unset($reply['body']['respuestaHacienda']['selloRecibido']);
+    $db->table('public.dte_json')->where('id', $thirdId)->update(['respuesta2' => json_encode($reply)]);
+    $before = $db->table('public.dte_json')->orderBy('id')->get()->toJson();
+
+    $response = $this->getJson(route('contaduria.reportes.libro-iva.revisar', vatBookFilters()))
+        ->assertOk()->assertJsonPath('ready', false)->assertJsonCount(3, 'issues')->assertHeader('Cache-Control', 'no-store, private');
+    $issues = collect($response->json('issues'))->keyBy('id');
+    expect(collect($issues->get($firstId)['checks'])->firstWhere('label', 'UUID del registro y del documento'))->toBe(['label' => 'UUID del registro y del documento', 'ok' => false,
+        'expected' => $first['identificacion']['codigoGeneracion'], 'actual' => $db->table('public.dte_json')->where('id', $firstId)->value('dte_id'),
+        'hint' => 'Comparar dte_id con identificacion.codigoGeneracion.']);
+    expect(implode(' ', $issues->get($secondId)['messages']))->toContain('no conserva el IVA incluido');
+    expect(implode(' ', $issues->get($thirdId)['messages']))->toContain('Sello de recepción: sin dato');
+    $this->getJson(route('contaduria.reportes.libro-iva', vatBookFilters(['format' => 'csv'])))->assertUnprocessable()->assertJsonValidationErrors('vat_book_review');
+    expect($db->table('public.dte_json')->orderBy('id')->get()->toJson())->toBe($before);
+    Http::assertNothingSent();
+});
+
+test('VAT review reports differing fiscal fields and both documents sharing an ambiguous control', function () {
+    vatBookUser($this);
+    $doc = vatBookDocument();
+    storeVatBookDte($doc);
+    $copy = $doc;
+    $copy['resumen']['totalPagar'] = 114;
+    storeVatBookDte($copy);
+    $other = vatBookDocument();
+    storeVatBookDte($other);
+    $duplicate = $other;
+    $duplicate['identificacion']['codigoGeneracion'] = Str::upper((string) Str::uuid());
+    storeVatBookDte($duplicate);
+
+    $response = $this->getJson(route('contaduria.reportes.libro-iva.revisar', vatBookFilters()))->assertOk()->assertJsonPath('ready', false)->assertJsonCount(3, 'issues');
+
+    expect(implode(' ', $response->json('issues.0.messages')))->toContain('resumen.totalPagar');
+    expect($response->json('issues.0.copies'))->toHaveCount(2);
+    expect(implode(' ', $response->json('issues.1.messages')))->toContain('más de un código de generación');
+    expect(implode(' ', $response->json('issues.2.messages')))->toContain('más de un código de generación');
+});
+
+test('VAT rechecking rereads corrected source data without retransmitting or mutating fiscal records', function () {
+    vatBookUser($this);
+    $doc = vatBookDocument();
+    $id = storeVatBookDte($doc, ['uuid' => (string) Str::uuid()]);
+    $this->getJson(route('contaduria.reportes.libro-iva.revisar', vatBookFilters()))->assertOk()->assertJsonPath('ready', false);
+    DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->update(['dte_id' => $doc['identificacion']['codigoGeneracion']]);
+
+    $this->getJson(route('contaduria.reportes.libro-iva.revisar', vatBookFilters()))->assertOk()->assertJsonPath('ready', true)->assertJsonCount(0, 'issues');
+    $this->get(route('contaduria.reportes.libro-iva', vatBookFilters(['format' => 'csv'])))->assertOk()->assertStreamed();
+    Http::assertNothingSent();
+});
+
+test('VAT diagnostic and read only DTE endpoints enforce permissions period type and environment and omit signatures', function () {
+    $this->getJson(route('contaduria.reportes.libro-iva.revisar', vatBookFilters()))->assertUnauthorized();
+    $user = vatBookUser($this);
+    $doc = vatBookDocument();
+    $id = storeVatBookDte($doc, ['uuid' => (string) Str::uuid()]);
+    $reply = json_decode(DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->value('respuesta2'), true);
+    $reply['body']['firma'] = 'SIGNATURE_MUST_NOT_BE_EXPOSED';
+    DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->update(['respuesta2' => json_encode($reply)]);
+    $detail = $this->getJson(route('contaduria.reportes.libro-iva.documento', ['id' => $id] + vatBookFilters()))->assertOk()
+        ->assertJsonPath('document.identificacion.numeroControl', $doc['identificacion']['numeroControl'])
+        ->assertJsonMissingPath('document.firma')->assertJsonMissingPath('document.respuestaHacienda')->assertHeader('Cache-Control', 'no-store, private');
+    expect($detail->getContent())->not->toContain('SIGNATURE_MUST_NOT_BE_EXPOSED');
+    $diagnostic = $this->get(route('contaduria.reportes.libro-iva.diagnostico', vatBookFilters()))->assertOk()->assertDownload()
+        ->assertJsonPath('ready', false)->assertJsonCount(1, 'issues');
+    expect($diagnostic->json('issues.0.copies.0.checks'))->not->toBeEmpty();
+    $outside = storeVatBookDte(vatBookDocument(['date' => '2026-11-01']));
+    $testEnvironment = storeVatBookDte(vatBookDocument(['environment' => '00']));
+    foreach ([$outside, $testEnvironment, 999999] as $unavailable) {
+        $this->getJson(route('contaduria.reportes.libro-iva.documento', ['id' => $unavailable] + vatBookFilters()))->assertNotFound();
+    }
+    $user->roles()->sync([Role::query()->where('code', 'libreria')->sole()->id]);
+    foreach (['revisar', 'diagnostico', 'documento'] as $endpoint) {
+        $this->getJson(route('contaduria.reportes.libro-iva.'.$endpoint, ['id' => $id] + vatBookFilters()))->assertForbidden();
+    }
+    Http::assertNothingSent();
 });

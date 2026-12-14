@@ -18,34 +18,19 @@ class VatBookService
 
     public const SCOPE = 'Solo DTE 01 y 03. No incluye notas de crédito, notas de débito ni exportaciones. No es un archivo de carga de anexos F-07.';
 
-    public function __construct(private DteHistoryDocumentService $documents) {}
+    public function __construct(private DteHistoryDocumentService $documents, private VatBookDiagnosticService $diagnostics) {}
 
     /** @param array<string, mixed> $filters
      * @return array<string, mixed> */
     public function build(User $user, array $filters): array
     {
-        Gate::forUser($user)->authorize('contaduria.reportes.ventas');
-        $this->require(in_array($filters['document_type'] ?? '', ['01', '03'], true), 'Selecciona DTE 01 o DTE 03.');
-        $from = CarbonImmutable::parse($filters['from'], 'America/El_Salvador');
-        $to = CarbonImmutable::parse($filters['to'], 'America/El_Salvador');
-        $this->require($from <= $to && $from->diffInDays($to) < config('reports.max_days'), 'Selecciona un período de hasta '.config('reports.max_days').' días.');
-        $documents = $this->read($filters);
-        $rows = [];
-        $excluded = ['PENDIENTE' => 0, 'RECHAZADO' => 0];
-        $issuer = null;
-        foreach ($documents as $document) {
-            if (isset($excluded[$document['state']])) {
-                $excluded[$document['state']]++;
-
-                continue;
-            }
-            $this->require(in_array($document['state'], ['ACEPTADO', 'ANULADO'], true), 'El DTE '.$document['number'].' requiere revisar su identidad o confirmación de Hacienda antes de generar el libro.');
-            $current = $document['fiscal']['emisor'];
-            $this->require(! empty($current['nit']) && ! empty($current['nrc']), 'El DTE '.$document['number'].' no conserva el NIT y NRC del emisor.');
-            $this->require($issuer === null || $issuer['nit'] === $current['nit'], 'Hay DTE de emisores diferentes. No es posible mezclarlos en el mismo libro.');
-            $issuer ??= $current;
-            $rows[] = $this->row($document);
+        $analysis = $this->analyze($user, $filters);
+        if ($analysis['issues'] !== []) {
+            throw ValidationException::withMessages(['vat_book_review' => 'Hay '.count($analysis['issues']).' documentos por revisar. '.$analysis['issues'][0]['messages'][0].' Abre «Revisar documentos» en el Libro de IVA.']);
         }
+        $rows = $analysis['rows'];
+        $excluded = $analysis['excluded'];
+        $issuer = $analysis['issuer'];
         usort($rows, fn (array $a, array $b): int => [$a['date'], $a['number'], $a['uuid']] <=> [$b['date'], $b['number'], $b['uuid']]);
         $operations = $this->operations($rows);
         $selected = array_values(array_filter($rows, fn (array $row): bool => $row['type'] === $filters['document_type']));
@@ -55,19 +40,109 @@ class VatBookService
                 $totals[$field] += $row[$field];
             }
         }
-        $display = $filters['document_type'] === '01' ? $this->daily($selected) : $selected;
+        $summaries = [];
+        if ($filters['document_type'] === '01') {
+            usort($selected, fn (array $a, array $b): int => [$a['date'], $a['time'], $a['number'], $a['uuid']] <=> [$b['date'], $b['time'], $b['number'], $b['uuid']]);
+            $daily = $this->daily($selected);
+            if (in_array($filters['include_daily_summary'] ?? false, [true, 1, '1'], true)) {
+                $summaries[] = ['title' => 'Resumen por día', 'sheet' => 'Resumen diario', 'rows' => array_map(fn (array $row): array => [CarbonImmutable::parse($row['date'])->format('d/m/Y'),
+                    (string) $row['documents'], (string) $row['annulledCount'], ReceiptMoney::decimal($row['nonSubject']), ReceiptMoney::decimal($row['exempt']),
+                    ReceiptMoney::decimal($row['taxed']), ReceiptMoney::decimal($row['vat']), ReceiptMoney::decimal($row['total'])], $daily),
+                    'headers' => ['Fecha', 'DTE', 'Anulados', 'No sujeto', 'Exento', 'Gravado (IVA incluido)', 'IVA incluido', 'Total'], 'moneyColumns' => range(4, 8)];
+            }
+            if (in_array($filters['include_dte_range'] ?? false, [true, 1, '1'], true)) {
+                $summaries[] = ['title' => 'Primer y último DTE del día', 'sheet' => 'Primer y último DTE', 'rows' => array_map(fn (array $row): array => [CarbonImmutable::parse($row['date'])->format('d/m/Y'),
+                    $row['first'], $row['firstUuid'], $row['firstClient'], $row['firstConcept'], $row['last'], $row['lastUuid'], $row['lastClient'], $row['lastConcept']], $daily),
+                    'headers' => ['Fecha', 'Primer DTE', 'Primer UUID', 'Cliente del primer DTE', 'Concepto del primer DTE', 'Último DTE', 'Último UUID', 'Cliente del último DTE', 'Concepto del último DTE'], 'moneyColumns' => []];
+            }
+        }
 
         return ['title' => $filters['document_type'] === '03' ? 'Libro de Ventas al Contribuyente' : 'Libro de Ventas al Consumidor Final',
             'filters' => $filters, 'issuer' => $issuer, 'environment' => config('services.factec.environment', '00'),
             'generatedAt' => now('America/El_Salvador')->format('d/m/Y H:i:s'), 'generatedBy' => $user->name,
-            'rows' => $display, 'totals' => $totals, 'operations' => $operations, 'excluded' => $excluded,
+            'rows' => $selected, 'totals' => $totals, 'operations' => $operations, 'excluded' => $excluded, 'summaries' => $summaries,
             'count' => count($selected), 'annulled' => count(array_filter($selected, fn (array $row): bool => $row['annulled'])),
-            'table' => $this->table($display, $filters['document_type']), 'scope' => self::SCOPE];
+            'table' => $this->table($selected, $filters['document_type']), 'scope' => self::SCOPE];
     }
 
     /** @param array<string, mixed> $filters
+     * @return array<string, mixed> */
+    public function review(User $user, array $filters): array
+    {
+        $analysis = $this->analyze($user, $filters);
+
+        return ['version' => 1, 'filters' => $filters, 'ready' => $analysis['issues'] === [], 'issues' => $analysis['issues'],
+            'excluded' => $analysis['excluded'], 'checked' => $analysis['checked'], 'checkedAt' => now('America/El_Salvador')->format('d/m/Y H:i:s'),
+            'checkedBy' => $user->name, 'scope' => self::SCOPE, 'environment' => config('services.factec.environment', '00')];
+    }
+
+    /** @param array<string, mixed> $filters
+     * @return array<string, mixed> */
+    public function document(User $user, array $filters, int $id): array
+    {
+        $this->authorizeFilters($user, $filters);
+        try {
+            $raw = DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->first();
+        } catch (Throwable $error) {
+            report($error);
+            throw ValidationException::withMessages(['report' => 'No se pudo consultar el documento fiscal. Reintenta.']);
+        }
+        abort_if($raw === null, 404);
+        $row = $this->documents->fromRow($raw);
+        abort_unless($row['environment'] === config('services.factec.environment', '00')
+            && in_array($row['type'], $filters['document_type'] === '03' ? ['01', '03'] : ['01'], true)
+            && $row['date'] >= $filters['from'] && $row['date'] <= $filters['to'], 404);
+
+        return [...$this->diagnostics->issue($row, []), 'document' => $row['document']];
+    }
+
+    /** @param array<string, mixed> $filters */
+    private function authorizeFilters(User $user, array $filters): void
+    {
+        Gate::forUser($user)->authorize('contaduria.reportes.ventas');
+        $this->require(in_array($filters['document_type'] ?? '', ['01', '03'], true), 'Selecciona DTE 01 o DTE 03.');
+        $from = CarbonImmutable::parse($filters['from'], 'America/El_Salvador');
+        $to = CarbonImmutable::parse($filters['to'], 'America/El_Salvador');
+        $this->require($from <= $to && $from->diffInDays($to) < config('reports.max_days'), 'Selecciona un período de hasta '.config('reports.max_days').' días.');
+    }
+
+    /** @param array<string, mixed> $filters
+     * @return array<string, mixed> */
+    private function analyze(User $user, array $filters): array
+    {
+        $this->authorizeFilters($user, $filters);
+        $issues = [];
+        $documents = $this->read($filters, $issues);
+        $checked = count($documents) + count($issues);
+        $rows = [];
+        $excluded = ['PENDIENTE' => 0, 'RECHAZADO' => 0];
+        $issuer = null;
+        foreach ($documents as $document) {
+            if (isset($excluded[$document['state']])) {
+                $excluded[$document['state']]++;
+
+                continue;
+            }
+            try {
+                $this->require(in_array($document['state'], ['ACEPTADO', 'ANULADO'], true), 'El DTE '.$document['number'].' requiere revisar su identidad o confirmación de Hacienda antes de generar el libro.');
+                $current = $document['fiscal']['emisor'];
+                $this->require(! empty($current['nit']) && ! empty($current['nrc']), 'El DTE '.$document['number'].' no conserva el NIT y NRC del emisor.');
+                $this->require($issuer === null || $issuer['nit'] === $current['nit'], 'Hay DTE de emisores diferentes. NIT esperado: '.($issuer['nit'] ?? '').'; recibido: '.$current['nit'].'. No es posible mezclarlos en el mismo libro.');
+                $row = $this->row($document);
+                $issuer ??= $current;
+                $rows[] = $row;
+            } catch (ValidationException $error) {
+                $issues[] = $this->diagnostics->issue($document, array_values(array_merge(...array_values($error->errors()))));
+            }
+        }
+
+        return compact('rows', 'issues', 'excluded', 'issuer', 'checked');
+    }
+
+    /** @param array<string, mixed> $filters
+     * @param list<array<string, mixed>> $issues
      * @return list<array<string, mixed>> */
-    private function read(array $filters): array
+    private function read(array $filters, array &$issues): array
     {
         try {
             $db = DB::connection('dtesantacecilia');
@@ -87,8 +162,12 @@ class VatBookService
                     || $row['date'] < $filters['from'] || $row['date'] > $filters['to']) {
                     continue;
                 }
-                $this->require($row['uuid'] !== '', 'El registro fiscal #'.$row['id'].' no identifica su código de generación.');
-                $groups[$row['uuid']][] = $row;
+                if ($row['uuid'] === '') {
+                    $issues[] = $this->diagnostics->issue($row, ['El registro fiscal #'.$row['id'].' no identifica su código de generación.']);
+
+                    continue;
+                }
+                $groups[$row['uuid']][$row['id']] = $row;
             }
             // Verify every stored copy, including copies whose date differs from the requested period.
             foreach (array_chunk(array_keys($groups), 250) as $uuids) {
@@ -112,24 +191,39 @@ class VatBookService
             foreach ($groups as $uuid => $copies) {
                 $first = reset($copies);
                 $confirmed = null;
+                $messages = [];
                 foreach ($copies as $copy) {
-                    $this->require($copy['uuid'] === $uuid && $copy['record_uuid'] === $uuid
-                        && $this->canonical($first['fiscal']) === $this->canonical($copy['fiscal']), 'Hay copias contradictorias del DTE '.$uuid.'. Revisa su identidad y datos fiscales.');
+                    if ($copy['uuid'] !== $uuid || $copy['record_uuid'] !== $uuid || $this->canonical($first['fiscal']) !== $this->canonical($copy['fiscal'])) {
+                        $messages[] = 'Hay copias contradictorias del DTE '.$uuid.' (registros #'.$first['id'].' y #'.$copy['id'].').';
+                        $messages = [...$messages, ...$this->diagnostics->differences($first['fiscal'], $copy['fiscal'])];
+                    }
                     if (in_array($copy['state'], ['ACEPTADO', 'ANULADO'], true)) {
                         $confirmed = ($confirmed !== null && $confirmed['state'] === 'ANULADO') ? $confirmed : $copy;
                     }
-                    $this->require($copy['response_uuid'] === '' || $copy['response_uuid'] === $uuid, 'La confirmación de Hacienda no corresponde al DTE '.$uuid.'.');
+                    if ($copy['response_uuid'] !== '' && $copy['response_uuid'] !== $uuid) {
+                        $messages[] = 'La confirmación de Hacienda del registro #'.$copy['id'].' no corresponde al DTE '.$uuid.'.';
+                    }
+                }
+                if ($messages !== []) {
+                    $issues[] = $this->diagnostics->issue($first, $messages, array_values($copies));
+
+                    continue;
                 }
                 $row = $confirmed ?? $first;
                 if ($confirmed !== null && array_filter($copies, fn (array $copy): bool => $copy['invalidated'])) {
                     $row['state'] = 'ANULADO';
                 }
-                $this->require(! isset($controls[$row['number']]) || $controls[$row['number']] === $uuid, 'El número de control '.$row['number'].' tiene más de un código de generación.');
-                $controls[$row['number']] = $uuid;
+                $controls[$row['number']][] = $uuid;
                 $result[] = $row;
             }
+            foreach ($result as $index => $row) {
+                if (count(array_unique($controls[$row['number']])) > 1) {
+                    $issues[] = $this->diagnostics->issue($row, ['El número de control '.$row['number'].' tiene más de un código de generación: '.implode(', ', $controls[$row['number']]).'.']);
+                    unset($result[$index]);
+                }
+            }
 
-            return $result;
+            return array_values($result);
         } catch (ValidationException $error) {
             throw $error;
         } catch (Throwable $error) {
@@ -207,7 +301,7 @@ class VatBookService
 
         return [...$amounts, 'date' => $document['date'], 'time' => $document['time'], 'type' => $document['type'],
             'number' => $document['number'], 'uuid' => $document['uuid'], 'register' => $document['register'], 'annulled' => $annulled,
-            'client' => $annulled ? 'ANULADO' : $document['client'], 'nrc' => (string) ($fiscal['receptor']['nrc'] ?? ''),
+            'client' => $annulled && $document['type'] === '03' ? 'ANULADO' : $document['client'], 'nrc' => (string) ($fiscal['receptor']['nrc'] ?? ''),
             'concept' => implode('; ', array_column($fiscal['cuerpoDocumento'], 'descripcion')), 'thirdParty' => ! empty($fiscal['ventaTercero']),
             'netTaxed' => $amounts['taxed'] - ($document['type'] === '01' ? $amounts['vat'] : 0)];
     }
@@ -218,13 +312,16 @@ class VatBookService
     {
         $groups = [];
         foreach ($rows as $row) {
-            $key = $row['date'].'|'.implode('-', array_slice(explode('-', $row['number']), 0, 3));
+            $key = $row['date'];
             if (! isset($groups[$key])) {
                 $groups[$key] = [...$row, ...array_fill_keys(self::AMOUNTS, 0), 'first' => $row['number'], 'firstUuid' => $row['uuid'],
+                    'firstClient' => $row['client'], 'firstConcept' => $row['concept'],
                     'last' => $row['number'], 'lastUuid' => $row['uuid'], 'documents' => 0, 'annulledCount' => 0];
             }
             $groups[$key]['last'] = $row['number'];
             $groups[$key]['lastUuid'] = $row['uuid'];
+            $groups[$key]['lastClient'] = $row['client'];
+            $groups[$key]['lastConcept'] = $row['concept'];
             $groups[$key]['documents']++;
             $groups[$key]['annulledCount'] += (int) $row['annulled'];
             foreach (self::AMOUNTS as $field) {
@@ -283,13 +380,13 @@ class VatBookService
     {
         $headers = $type === '03'
             ? ['#', 'Fecha', 'Doc', 'Número de control', 'Código de Generación', 'NRC', 'Cliente', 'Sub-Total No Sujeto', 'Sub-Total Exento', 'Sub-Total Gravado', 'IVA', 'Retención', 'Percepción', 'Total']
-            : ['#', 'Fecha', 'Doc', 'Caja', 'Primer DTE', 'Último DTE', 'Primer Código de Generación', 'Último Código de Generación', 'NRC / Carné Exen.', 'Cliente', 'Concepto', 'Interno No Sujeto', 'Interno Exento', 'Interno Gravado (IVA incluido)', 'IVA incluido', 'Exportación', 'Total'];
+            : ['#', 'Fecha', 'Doc', 'Número', 'Código de Generación', 'NRC / Carné Exen.', 'Cliente', 'Concepto', 'Interno No Sujeto', 'Interno Exento', 'Interno Gravado (IVA incluido)', 'IVA incluido', 'Exportación', 'Total'];
         $cells = [];
         foreach ($rows as $index => $row) {
             $values = [(string) ($index + 1), CarbonImmutable::parse($row['date'])->format('d/m/Y'), $type];
             $values = $type === '03'
                 ? [...$values, $row['number'], $row['uuid'], $row['nrc'], $row['client']]
-                : [...$values, $row['register'], $row['first'], $row['last'], $row['firstUuid'], $row['lastUuid'], '', 'Consumidores finales', $row['documents'].' DTE; '.$row['annulledCount'].' anulados'];
+                : [...$values, $row['number'], $row['uuid'], $row['nrc'], $row['client'].($row['annulled'] ? ' (ANULADO)' : ''), $row['concept']];
             foreach ($type === '03' ? self::AMOUNTS : ['nonSubject', 'exempt', 'taxed', 'vat'] as $field) {
                 $values[] = ReceiptMoney::decimal($row[$field]);
             }
@@ -299,7 +396,7 @@ class VatBookService
             $cells[] = $values;
         }
 
-        return ['headers' => $headers, 'rows' => $cells, 'moneyColumns' => $type === '03' ? range(8, 14) : range(12, 17)];
+        return ['headers' => $headers, 'rows' => $cells, 'moneyColumns' => $type === '03' ? range(8, 14) : range(9, 14)];
     }
 
     private function require(bool $condition, string $message): void

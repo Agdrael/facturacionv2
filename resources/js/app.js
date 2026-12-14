@@ -7,3 +7,4 @@ import './cash-signature';
 import './libreria-receipts';
 
 import './catalog-workspace';
+import './vat-book-review';

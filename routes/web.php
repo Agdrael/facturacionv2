@@ -54,6 +54,12 @@ Route::middleware([
         ->middleware('can:contaduria.productos.ver')->name('contaduria.reportes.inventario');
     Route::get('contaduria/reportes/libro-iva/descargar', [ReportController::class, 'vatBook'])
         ->middleware('can:contaduria.reportes.ventas')->name('contaduria.reportes.libro-iva');
+    Route::get('contaduria/reportes/libro-iva/revisar', [ReportController::class, 'vatBookReview'])
+        ->middleware('can:contaduria.reportes.ventas')->name('contaduria.reportes.libro-iva.revisar');
+    Route::get('contaduria/reportes/libro-iva/diagnostico', [ReportController::class, 'vatBookDiagnostic'])
+        ->middleware('can:contaduria.reportes.ventas')->name('contaduria.reportes.libro-iva.diagnostico');
+    Route::get('contaduria/reportes/libro-iva/documentos/{id}', [ReportController::class, 'vatBookDocument'])->whereNumber('id')
+        ->middleware('can:contaduria.reportes.ventas')->name('contaduria.reportes.libro-iva.documento');
     Route::livewire('libreria/dtes', 'pages::libreria.dtes')->middleware('can:libreria.dtes.ver')->name('libreria.dtes.index');
     Route::get('libreria/dtes/{id}/pdf', DteHistoryPrintController::class)->whereNumber('id')
         ->middleware(['can:libreria.dtes.ver', 'can:libreria.dtes.imprimir'])->name('libreria.dtes.imprimir');

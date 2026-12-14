@@ -14,6 +14,7 @@ use App\Services\Reports\ReportExportService;
 use App\Services\Reports\VatBookExportService;
 use App\Services\Reports\VatBookService;
 use Illuminate\Contracts\View\View;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -59,6 +60,25 @@ class ReportController extends Controller
         $filename = 'libro-iva-'.$report['filters']['document_type'].'-'.$report['filters']['from'].'-'.$report['filters']['to'].'.'.$format;
 
         return $this->respond($report, $format, $filename, $export);
+    }
+
+    public function vatBookReview(DownloadVatBookRequest $request, VatBookService $reports): JsonResponse
+    {
+        return response()->json($reports->review($request->user(), $request->validated()))->header('Cache-Control', 'private, no-store');
+    }
+
+    public function vatBookDiagnostic(DownloadVatBookRequest $request, VatBookService $reports): Response
+    {
+        $diagnostic = $reports->review($request->user(), $request->validated());
+        $filename = 'diagnostico-libro-iva-'.$request->validated('document_type').'-'.$request->validated('from').'-'.$request->validated('to').'.json';
+
+        return response(json_encode($diagnostic, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), 200,
+            ['Content-Type' => 'application/json; charset=UTF-8', 'Content-Disposition' => 'attachment; filename="'.$filename.'"', 'Cache-Control' => 'private, no-store']);
+    }
+
+    public function vatBookDocument(DownloadVatBookRequest $request, VatBookService $reports, int $id): JsonResponse
+    {
+        return response()->json($reports->document($request->user(), $request->validated(), $id))->header('Cache-Control', 'private, no-store');
     }
 
     /** @param array<string, mixed> $report */
