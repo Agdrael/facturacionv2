@@ -52,6 +52,14 @@ return [
 
     'channels' => [
 
+        'reports' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/reports-performance.log'),
+            'level' => 'info',
+            'max_files' => 14,
+            'replace_placeholders' => true,
+        ],
+
         'tuition' => [
             'driver' => 'single',
             'path' => storage_path('logs/tuition-lookups.log'),

@@ -37,7 +37,7 @@ function vatBookUser(TestCase $test): User
     (require database_path('migrations/0001_01_01_000000_create_users_table.php'))->up();
     $db = DB::connection('dtesantacecilia');
     $db->statement("ATTACH DATABASE ':memory:' AS public");
-    $db->statement('CREATE TABLE public.dte_json (id INTEGER PRIMARY KEY AUTOINCREMENT, dte_id TEXT, resultado TEXT, respuesta2 TEXT, respuesta_hacienda TEXT, procesado BOOLEAN, invalidado BOOLEAN, error TEXT)');
+    $db->statement('CREATE TABLE public.dte_json (id INTEGER PRIMARY KEY AUTOINCREMENT, dte_id TEXT, resultado TEXT, respuesta2 TEXT, respuesta_hacienda TEXT, procesado BOOLEAN, invalidado BOOLEAN, error TEXT, json_invalid TEXT, respuesta_invalid TEXT)');
     $user = User::factory()->create();
     grantTestRoles($user, ['admin']);
     $test->actingAs($user);
@@ -80,6 +80,7 @@ function storeVatBookDte(array $document, array $options = []): int
         'dte_id' => $options['uuid'] ?? $id['codigoGeneracion'], 'resultado' => json_encode($document),
         'respuesta2' => ($options['pending'] ?? false) ? null : json_encode(['status' => 'OK', 'body' => [...$document, 'respuestaHacienda' => $response]]),
         'procesado' => ! ($options['pending'] ?? false), 'invalidado' => $options['annulled'] ?? false, 'error' => null,
+        'json_invalid' => ($options['annulled'] ?? false) ? json_encode(['documento' => ['codigoGeneracion' => $id['codigoGeneracion']], 'identificacion' => ['fecAnula' => $options['annulmentDate'] ?? $id['fecEmi']]]) : null,
     ]);
 }
 
@@ -104,6 +105,74 @@ test('VAT books deduplicate fiscal copies and distinguish VAT included in 01 fro
     Http::assertNothingSent();
 });
 
+test('same month VAT annulments keep both dates and pair the positive document with its negative movement', function () {
+    $user = vatBookUser($this);
+    $document = vatBookDocument(['type' => '01', 'date' => '2026-12-01']);
+    storeVatBookDte($document, ['annulled' => true, 'annulmentDate' => '2026-12-03']);
+    storeVatBookDte(vatBookDocument(['type' => '01', 'date' => '2026-12-02']));
+    $report = app(VatBookService::class)->build($user, vatBookFilters(['document_type' => '01']));
+
+    expect(array_column($report['rows'], 'total'))->toBe([11300, -11300, 11300]);
+    expect(array_column($report['rows'], 'date'))->toBe(['2026-12-01', '2026-12-03', '2026-12-02']);
+    expect($report['rows'][1])->toMatchArray(['uuid' => $document['identificacion']['codigoGeneracion'], 'reversal' => true, 'previousMonth' => false]);
+    expect($report['totals'])->toMatchArray(['total' => 11300, 'vat' => 1300, 'taxed' => 11300]);
+    $day = app(VatBookService::class)->build($user, vatBookFilters(['document_type' => '01', 'from' => '2026-12-03', 'to' => '2026-12-03']));
+    expect(array_column($day['rows'], 'total'))->toBe([-11300]);
+});
+
+test('cross month VAT reversals affect only their annulment period and are blue in Excel and PDF', function () {
+    $user = vatBookUser($this);
+    $document = vatBookDocument(['type' => '01', 'date' => '2026-11-25']);
+    $id = storeVatBookDte($document, ['annulled' => true, 'annulmentDate' => '2026-12-02']);
+    $service = app(VatBookService::class);
+    $november = $service->build($user, vatBookFilters(['document_type' => '01', 'from' => '2026-11-01', 'to' => '2026-11-30']));
+    $december = $service->build($user, vatBookFilters(['document_type' => '01']));
+    expect($november['totals']['total'])->toBe(11300);
+    expect($december['rows'])->toHaveCount(1);
+    expect($december['rows'][0])->toMatchArray(['total' => -11300, 'vat' => -1300, 'date' => '2026-12-02', 'originalDate' => '2026-11-25', 'previousMonth' => true]);
+    expect($december['totals']['total'])->toBe(-11300);
+    $this->getJson(route('contaduria.reportes.libro-iva.documento', ['id' => $id] + vatBookFilters(['document_type' => '01'])))->assertOk();
+    $export = app(VatBookExportService::class);
+    File::ensureDirectoryExists(storage_path('framework/testing'));
+    $target = storage_path('framework/testing/vat-annulment.xlsx');
+    $export->xlsx($december, $target);
+    $book = IOFactory::load($target);
+    expect($book->getActiveSheet()->getCell('N7')->getCalculatedValue())->toEqual(-113);
+    expect($book->getActiveSheet()->getStyle('A7')->getFill()->getStartColor()->getARGB())->toBe('FFDDF2FC');
+    $book->disconnectWorksheets();
+    $stream = fopen('php://temp', 'w+');
+    $export->csv($december, $stream);
+    rewind($stream);
+    $csv = stream_get_contents($stream);
+    fclose($stream);
+    expect($csv)->toContain('ANULACIÓN DE OTRO MES')->toContain('-113.00')->not->toContain("'-113.00");
+    expect(view('reportes.iva-pdf', ['report' => $december])->render())->toContain('bgcolor="#DDF2FC"');
+    File::put(storage_path('framework/testing/vat-annulment.pdf'), $export->pdf($december));
+});
+
+test('VAT review blocks an annulment without a verifiable date instead of inventing one', function () {
+    $user = vatBookUser($this);
+    $id = storeVatBookDte(vatBookDocument(), ['annulled' => true]);
+    DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->update(['json_invalid' => null]);
+    $review = app(VatBookService::class)->review($user, vatBookFilters());
+    expect($review['ready'])->toBeFalse();
+    expect(implode(' ', $review['issues'][0]['messages']))->toContain('fecha de anulación');
+});
+
+test('CCF annulments use the confirmed processing date instead of the original date embedded in the event', function () {
+    $user = vatBookUser($this);
+    $document = vatBookDocument(['type' => '03', 'date' => '2026-11-25']);
+    $id = storeVatBookDte($document, ['annulled' => true]);
+    $eventUuid = (string) Str::uuid();
+    DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->update([
+        'json_invalid' => json_encode(['identificacion' => ['codigoGeneracion' => $eventUuid, 'fecEmi' => '2026-11-25'], 'documento' => ['codigoGeneracion' => $document['identificacion']['codigoGeneracion']]]),
+        'respuesta_invalid' => json_encode(['body' => ['estado' => 'PROCESADO', 'codigoGeneracion' => $eventUuid, 'fhProcesamiento' => '02/12/2026 09:00:00']]),
+    ]);
+    $report = app(VatBookService::class)->build($user, vatBookFilters());
+    expect($report['rows'])->toHaveCount(1);
+    expect($report['rows'][0])->toMatchArray(['date' => '2026-12-02', 'originalDate' => '2026-11-25', 'previousMonth' => true, 'total' => -11300, 'taxed' => -10000, 'vat' => -1300]);
+});
+
 test('consumer books preserve recipients and concepts and optionally summarize all registers together by issue time', function () {
     $user = vatBookUser($this);
     $first = vatBookDocument(['type' => '01', 'sequence' => 1, 'client' => 'Ana Rodríguez', 'concept' => 'Cuaderno', 'time' => '08:00:00']);
@@ -119,7 +188,7 @@ test('consumer books preserve recipients and concepts and optionally summarize a
     storeVatBookDte(vatBookDocument(['type' => '11']));
     $report = app(VatBookService::class)->build($user, vatBookFilters(['document_type' => '01', 'include_daily_summary' => true, 'include_dte_range' => true]));
 
-    expect($report['rows'])->toHaveCount(5);
+    expect($report['rows'])->toHaveCount(6);
     expect($report['count'])->toBe(5);
     expect($report['annulled'])->toBe(1);
     expect($report['rows'][0])->toMatchArray(['number' => $first['identificacion']['numeroControl'], 'client' => 'Ana Rodríguez', 'concept' => 'Cuaderno']);
@@ -147,7 +216,7 @@ test('VAT books block conflicting copies including a copy with another issue dat
     expect(fn () => app(VatBookService::class)->build($user, vatBookFilters()))->toThrow(ValidationException::class, 'copias contradictorias');
 })->with(['date', 'amount']);
 
-test('consumer details close every day with its own totals across PDF batches CSV and Excel', function () {
+test('consumer details keep daily totals in PDF and only the final total in CSV and Excel', function () {
     $user = vatBookUser($this);
     for ($index = 0; $index < 41; $index++) {
         storeVatBookDte(vatBookDocument(['type' => '01']), ['annulled' => $index === 40]);
@@ -157,10 +226,10 @@ test('consumer details close every day with its own totals across PDF batches CS
     $report = app(VatBookService::class)->build($user, vatBookFilters(['document_type' => '01']));
 
     expect($report['count'])->toBe(43);
-    expect($report['rows'])->toHaveCount(43);
+    expect($report['rows'])->toHaveCount(44);
     expect($report['rows'][39])->not->toHaveKey('dayTotal');
-    expect($report['rows'][40]['dayTotal'])->toMatchArray(['taxed' => 452000, 'vat' => 52000, 'total' => 452000]);
-    expect($report['rows'][42]['dayTotal'])->toMatchArray(['taxed' => 22600, 'vat' => 2600, 'total' => 22600]);
+    expect($report['rows'][41]['dayTotal'])->toMatchArray(['taxed' => 452000, 'vat' => 52000, 'total' => 452000]);
+    expect($report['rows'][43]['dayTotal'])->toMatchArray(['taxed' => 22600, 'vat' => 2600, 'total' => 22600]);
     expect($report['totals']['total'])->toBe(474600);
     $first = array_replace($report, ['rows' => array_slice($report['rows'], 0, 40)]);
     $last = array_replace($report, ['rows' => array_slice($report['rows'], 40)]);
@@ -173,24 +242,33 @@ test('consumer details close every day with its own totals across PDF batches CS
     $export->csv($report, $stream);
     rewind($stream);
     $days = [];
+    $finalTotals = 0;
+    $documents = 0;
     while (($line = fgetcsv($stream, null, ',', '"', '')) !== false) {
         if (str_starts_with($line[0] ?? '', 'TOTAL DEL DÍA ')) {
             $days[] = [$line[0], $line[13]];
         }
+        if (($line[0] ?? '') === 'TOTAL GENERAL') {
+            $finalTotals++;
+        }
+        if (ctype_digit($line[0] ?? '')) {
+            $documents++;
+        }
     }
     fclose($stream);
-    expect($days)->toBe([['TOTAL DEL DÍA 09/12/2026', '4520.00'], ['TOTAL DEL DÍA 10/12/2026', '226.00']]);
+    expect($days)->toBe([]);
+    expect($finalTotals)->toBe(1);
+    expect($documents)->toBe(44);
     File::ensureDirectoryExists(storage_path('framework/testing'));
     $path = storage_path('framework/testing/consumer-day-totals.xlsx');
     $export->xlsx($report, $path);
     $book = IOFactory::load($path);
     $sheet = $book->getActiveSheet();
-    expect($sheet->getCell('A48')->getValue())->toBe('TOTAL DEL DÍA 09/12/2026');
-    expect($sheet->getCell('N48')->getCalculatedValue())->toEqual(4520);
-    expect($sheet->getCell('A51')->getValue())->toBe('TOTAL DEL DÍA 10/12/2026');
-    expect($sheet->getCell('N51')->getCalculatedValue())->toEqual(226);
-    expect($sheet->getCell('A52')->getValue())->toBe('TOTAL GENERAL');
-    expect($sheet->getCell('N52')->getCalculatedValue())->toEqual(4746);
+    expect($sheet->getCell('A51')->getValue())->toBe('TOTAL GENERAL');
+    expect($sheet->getCell('N51')->getCalculatedValue())->toEqual(4746);
+    $labels = array_column($sheet->toArray(), 0);
+    expect(count(array_filter($labels, fn ($label): bool => is_string($label) && str_starts_with($label, 'TOTAL DEL DÍA '))))->toBe(0);
+    expect(count(array_filter($labels, fn ($label): bool => $label === 'TOTAL GENERAL')))->toBe(1);
     $book->disconnectWorksheets();
     File::put(storage_path('framework/testing/consumer-day-totals.pdf'), $export->pdf($report));
 });

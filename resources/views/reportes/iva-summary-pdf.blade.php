@@ -20,5 +20,5 @@
     @endif
 </tbody></table>
 @if($pdfLast ?? true)
-    <p class="muted">{{ $report['scope'] ?? '' }}<br>Los importes anulados no se suman. Los totales reúnen todas las cajas del período.<br>Generado {{ $report['generatedAt'] ?? '' }} por {{ $report['generatedBy'] ?? '' }} · Hora de El Salvador.</p>
+    <p class="muted">{{ $report['scope'] ?? '' }}<br>Los totales reúnen todas las cajas: emisiones positivas y anulaciones negativas en su propia fecha. Primer y último DTE corresponden únicamente a emisiones del día.<br>Generado {{ $report['generatedAt'] ?? '' }} por {{ $report['generatedBy'] ?? '' }} · Hora de El Salvador.</p>
 @endif

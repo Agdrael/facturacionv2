@@ -17,6 +17,7 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -60,7 +61,9 @@ class ReportController extends Controller
         $format = $request->validated('format');
         $filename = 'libro-iva-'.$report['filters']['document_type'].'-'.$report['filters']['from'].'-'.$report['filters']['to'].'.'.$format;
         if ($report['summaries'] !== []) {
+            $started = hrtime(true);
             $path = $export->archive($report);
+            $this->logExport($report, $format, $started, true);
             $filename = 'libro-iva-'.$report['filters']['document_type'].'-'.$report['filters']['from'].'-'.$report['filters']['to'].'.zip';
 
             return response()->download($path, $filename, ['Content-Type' => 'application/zip', 'Cache-Control' => 'private, no-store'])->deleteFileAfterSend(true);
@@ -92,11 +95,16 @@ class ReportController extends Controller
     private function respond(array $report, string $format, string $filename, ReportExportService $export): Response|StreamedResponse
     {
         if ($format === 'pdf') {
-            return response($export->pdf($report), 200, ['Content-Type' => 'application/pdf',
+            $started = hrtime(true);
+            $content = $export->pdf($report);
+            $this->logExport($report, $format, $started);
+
+            return response($content, 200, ['Content-Type' => 'application/pdf',
                 'Content-Disposition' => 'inline; filename="'.$filename.'"', 'Cache-Control' => 'private, no-store']);
         }
 
         return response()->streamDownload(function () use ($export, $format, $report): void {
+            $started = hrtime(true);
             if ($format === 'xlsx') {
                 $export->xlsx($report, 'php://output');
             } else {
@@ -107,6 +115,17 @@ class ReportController extends Controller
                 $export->csv($report, $stream);
                 fclose($stream);
             }
+            $this->logExport($report, $format, $started);
         }, $filename, ['Content-Type' => $format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=UTF-8', 'Cache-Control' => 'private, no-store']);
+    }
+
+    /** @param array<string, mixed> $report */
+    private function logExport(array $report, string $format, int $started, bool $archive = false): void
+    {
+        Log::channel('reports')->info('REPORT_EXPORT', [
+            'from' => $report['filters']['from'] ?? null, 'to' => $report['filters']['to'] ?? null,
+            'document_type' => $report['filters']['document_type'] ?? null, 'format' => $format, 'archive' => $archive,
+            'documents' => count($report['rows'] ?? []), 'generation_ms' => round((hrtime(true) - $started) / 1e6, 2),
+        ]);
     }
 }

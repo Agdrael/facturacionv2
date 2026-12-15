@@ -25,15 +25,15 @@
     @foreach($headers as $i => $header)<th width="{{ $widths[$i] }}%">{{ $header }}</th>@endforeach
 </tr></thead><tbody>
 @forelse($report['rows'] as $index => $row)
-    <tr>
+    <tr @if($row['previousMonth'] ?? false) bgcolor="#DDF2FC" @endif>
         <td width="3%">{{ $pdfOffset + $index + 1 }}</td><td width="6%">{{ $date($row['date']) }}</td><td width="3%">{{ $row['type'] }}</td>
         @if($ccf)
             <td width="19%">{{ $row['uuid'] }}<br><span class="muted">{{ $row['number'] }}</span></td>
-            <td width="7%">{{ $row['nrc'] }}</td><td width="18%">{{ $row['client'] }}@if($row['thirdParty'])<br><span class="muted">Por cuenta de terceros</span>@endif</td>
+            <td width="7%">{{ $row['nrc'] }}</td><td width="18%">{{ $row['client'] }}@if($row['annulled'])<br><strong>{{ ($row['reversal'] ?? false) ? (($row['previousMonth'] ?? false) ? 'ANULACIÓN DE OTRO MES' : 'ANULACIÓN') : 'ORIGINAL ANULADO' }}</strong><br><span class="muted">Emisión {{ $date($row['originalDate']) }} · Anulación {{ $date($row['annulmentDate']) }}</span>@endif @if($row['thirdParty'])<br><span class="muted">Por cuenta de terceros</span>@endif</td>
             @foreach(['nonSubject' => 6, 'exempt' => 6, 'taxed' => 7, 'vat' => 5, 'retention' => 6, 'perception' => 6, 'total' => 8] as $field => $width)<td width="{{ $width }}%" class="right">{{ $money($row[$field]) }}</td>@endforeach
         @else
             <td width="18%"><span style="font-size:6pt;">{{ $row['number'] }}<br>{{ $row['uuid'] }}</span></td>
-            <td width="6%">{{ $row['nrc'] }}</td><td width="15%">{{ $row['client'] }}@if($row['annulled'])<br><strong>ANULADO</strong>@endif</td><td width="13%">{{ $row['concept'] }}</td>
+            <td width="6%">{{ $row['nrc'] }}</td><td width="15%">{{ $row['client'] }}@if($row['annulled'])<br><strong>{{ ($row['reversal'] ?? false) ? (($row['previousMonth'] ?? false) ? 'ANULACIÓN DE OTRO MES' : 'ANULACIÓN') : 'ORIGINAL ANULADO' }}</strong><br><span class="muted">Emisión {{ $date($row['originalDate']) }} · Anulación {{ $date($row['annulmentDate']) }}</span>@endif</td><td width="13%">{{ $row['concept'] }}</td>
             @foreach(['nonSubject' => 6, 'exempt' => 6, 'taxed' => 7, 'vat' => 6] as $field => $width)<td width="{{ $width }}%" class="right">{{ $money($row[$field]) }}</td>@endforeach
             <td width="5%" class="right">0.00</td><td width="6%" class="right">{{ $money($row['total']) }}</td>
         @endif
@@ -59,7 +59,7 @@
     </tr>@endif
 </tbody></table>
 @if($pdfLast)
-<p class="muted">{{ $report['count'] }} documentos · {{ $report['annulled'] }} anulados sin sumar · Pendientes excluidos: {{ $report['excluded']['PENDIENTE'] }} · Rechazados excluidos: {{ $report['excluded']['RECHAZADO'] }}.<br>Los importes se toman del DTE: en 01 las ventas gravadas incluyen IVA; en 03 representan la base sin IVA. Total corresponde al total a pagar del documento.</p>
+<p class="muted">{{ $report['count'] }} documentos emitidos · {{ $report['annulled'] }} movimientos de anulación · Pendientes excluidos: {{ $report['excluded']['PENDIENTE'] }} · Rechazados excluidos: {{ $report['excluded']['RECHAZADO'] }}.<br>La emisión conserva sus importes; la anulación los resta en su propia fecha. Celeste: anulación de una emisión de otro mes. No implica devolución de dinero.<br>Los importes se toman del DTE: en 01 las ventas gravadas incluyen IVA; en 03 representan la base sin IVA. Total corresponde al total a pagar del documento.</p>
 @if($ccf)
     <h3 pagebreak="true" align="center">RESUMEN DE OPERACIONES DE VENTA · DTE 01 Y 03 DEL PERÍODO</h3>
     <p class="heading">{{ $report['issuer']['nombre'] ?? '' }} · NRC {{ $report['issuer']['nrc'] ?? '—' }}<br>Desde {{ $date($report['filters']['from']) }} hasta {{ $date($report['filters']['to']) }} · USD</p>

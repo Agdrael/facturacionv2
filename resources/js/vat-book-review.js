@@ -92,8 +92,6 @@ export function createVatBookReview(config) {
             this.error = '';
             this.notice = '';
             try {
-                const data = await this.inspect();
-                if (!data.ready || data.issues.length) { this.showReview(); return; }
                 await this.download();
             } catch (error) {
                 await this.handleExportError(error);

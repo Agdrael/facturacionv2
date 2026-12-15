@@ -28,8 +28,8 @@ class JournalGroupingService
             if ($entry['debit'] === 0 && $entry['credit'] === 0) {
                 continue;
             }
-            $detail = $this->detailed($account);
-            $key = json_encode([$day, $account, $entry['debit'] > 0 ? 'D' : 'A', $detail ? $index : null], JSON_THROW_ON_ERROR);
+            $detail = $this->detailed($account) || ($entry['annulled'] ?? false);
+            $key = json_encode([$day, $account, $entry['debit'] !== 0 ? 'D' : 'A', $detail ? $index : null], JSON_THROW_ON_ERROR);
             if (! isset($groups[$key])) {
                 $groups[$key] = [...$entry, 'account' => $account, 'debit' => 0, 'credit' => 0, 'registers' => [], 'sources' => [], 'detail' => $detail, 'position' => $index];
             }
@@ -45,8 +45,8 @@ class JournalGroupingService
             }
         }
         $groups = array_values($groups);
-        usort($groups, fn ($a, $b): int => [$a['date'], $a['stage'], $a['account'], $a['number'], $a['source'], $a['position']]
-            <=> [$b['date'], $b['stage'], $b['account'], $b['number'], $b['source'], $b['position']]);
+        usort($groups, fn ($a, $b): int => [$a['sortDate'] ?? $a['date'], $a['stage'], $a['account'], $a['number'], $a['source'], $a['reversal'] ?? false, $a['position']]
+            <=> [$b['sortDate'] ?? $b['date'], $b['stage'], $b['account'], $b['number'], $b['source'], $b['reversal'] ?? false, $b['position']]);
 
         return array_map(function (array $entry) use ($descriptions, $kind): array {
             $registers = array_keys($entry['registers']);
@@ -57,6 +57,10 @@ class JournalGroupingService
             $reference = $entry['detail']
                 ? $entry['source'].' '.$entry['register'].' '.$entry['date'].' '.$entry['number'].($entry['student'] ? ' Alumno '.$entry['student'] : '').($entry['references'] ? ' Ref. '.implode(' / ', $entry['references']) : '')
                 : ucfirst($kind).' '.$entry['date'].' · Cajas '.implode('/', $registers).' · '.implode('/', $sources);
+            if ($entry['annulled'] ?? false) {
+                $reference .= ' · '.(($entry['reversal'] ?? false) ? (($entry['previousMonth'] ?? false) ? 'ANULACIÓN DE OTRO MES' : 'ANULACIÓN') : 'VENTA / RECIBO ORIGINAL')
+                    .' · Emisión '.$entry['originalDate'].' · Anulación '.($entry['annulmentDate'] ?? 'sin fecha');
+            }
 
             return [$entry['account'], $concept, $reference, '', $entry['debit'] === 0 ? '' : ReceiptMoney::decimal($entry['debit']), $entry['credit'] === 0 ? '' : ReceiptMoney::decimal($entry['credit'])];
         }, $groups);

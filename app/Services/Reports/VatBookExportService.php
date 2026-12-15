@@ -148,7 +148,7 @@ class VatBookExportService extends ReportExportService
      * @param list<string> $values */
     private function csvLine($stream, array $values): void
     {
-        $values = array_map(fn (string $value): string => preg_match('/^[\s]*[=+@-]/u', $value) ? "'".$value : $value, $values);
+        $values = array_map(fn (string $value): string => preg_match('/^[\s]*[=+@-]/u', $value) && ! preg_match('/^-\d+\.\d{2}$/D', $value) ? "'".$value : $value, $values);
         fputcsv($stream, $values, ',', '"', '', "\r\n");
     }
 
@@ -203,11 +203,8 @@ class VatBookExportService extends ReportExportService
                 foreach ($row as $column => $value) {
                     $sheet->setCellValueExplicit([$column + 1, $index + 7], $value ?? '', in_array($column + 1, $table['moneyColumns'], true) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING);
                 }
-                if ($report['filters']['document_type'] === '01' && str_starts_with($row[0] ?? '', 'TOTAL DEL DÍA ')) {
-                    $line = $index + 7;
-                    $sheet->mergeCells('A'.$line.':H'.$line);
-                    $sheet->getStyle('A'.$line.':'.$last.$line)->getFont()->setBold(true);
-                    $sheet->getStyle('A'.$line.':'.$last.$line)->getFill()->setFillType('solid')->getStartColor()->setARGB('FFEEEEEE');
+                if (str_contains(implode(' ', $row), 'ANULACIÓN DE OTRO MES')) {
+                    $sheet->getStyle('A'.($index + 7).':'.$last.($index + 7))->getFill()->setFillType('solid')->getStartColor()->setARGB('FFDDF2FC');
                 }
             }
             $end = count($table['rows']) + 7;
@@ -228,7 +225,7 @@ class VatBookExportService extends ReportExportService
             $sheet->setAutoFilter('A6:'.$last.max(6, $end - 1));
             $sheet->freezePane('D7');
             $sheet->getPageSetup()->setRowsToRepeatAtTopByStartAndEnd(1, 6);
-            $sheet->mergeCells('A'.($end + 2).':'.$last.($end + 2))->setCellValueExplicit('A'.($end + 2), 'Documentos: '.$report['count'].' · Anulados (sin sumar): '.$report['annulled'].' · Pendientes excluidos: '.$report['excluded']['PENDIENTE'].' · Rechazados excluidos: '.$report['excluded']['RECHAZADO'], DataType::TYPE_STRING);
+            $sheet->mergeCells('A'.($end + 2).':'.$last.($end + 2))->setCellValueExplicit('A'.($end + 2), 'Emisiones: '.$report['count'].' · Movimientos de anulación: '.$report['annulled'].' · Celeste: emisión de otro mes. Pendientes excluidos: '.$report['excluded']['PENDIENTE'].' · Rechazados excluidos: '.$report['excluded']['RECHAZADO'], DataType::TYPE_STRING);
             if ($report['filters']['document_type'] === '03') {
                 $summary = $book->createSheet()->setTitle('Resumen de operaciones');
                 $summary->mergeCells('A1:F1')->setCellValue('A1', 'RESUMEN DE OPERACIONES DE VENTA (01 y 03)');

@@ -70,7 +70,7 @@ class ReportExportService
         $table = $this->table($report);
         fputcsv($stream, $table['headers'], ',', '"', '', "\r\n");
         foreach ($table['rows'] as $row) {
-            $row = array_map(fn (?string $value): string => $value !== null && preg_match('/^[\s]*[=+@-]/u', $value) ? "'".$value : ($value ?? ''), $row);
+            $row = array_map(fn (?string $value): string => $value !== null && preg_match('/^[\s]*[=+@-]/u', $value) && ! preg_match('/^-\d+\.\d{2}$/D', $value) ? "'".$value : ($value ?? ''), $row);
             fputcsv($stream, $row, ',', '"', '', "\r\n");
         }
     }
@@ -103,6 +103,9 @@ class ReportExportService
                     $sheet->setCellValueExplicit([$position + 1, $index + 6], $value, in_array($position + 1, $table['moneyColumns'], true) ? DataType::TYPE_NUMERIC : DataType::TYPE_STRING);
                 }
             }
+            if (str_contains(implode(' ', $row), 'ANULACIÓN DE OTRO MES')) {
+                $sheet->getStyle('A'.($index + 6).':'.$last.($index + 6))->getFill()->setFillType('solid')->getStartColor()->setARGB('FFDDF2FC');
+            }
         }
         $end = max(6, count($table['rows']) + 5);
         $sheet->getStyle('A1:'.$last.$end)->getFont()->setName('Aptos')->setSize(10);
@@ -125,7 +128,7 @@ class ReportExportService
         $summary->getColumnDimension('A')->setWidth(55);
         $summary->getColumnDimension('B')->setWidth(24);
         $values = ['Documentos mostrados' => count($report['rows']), 'Documentos pendientes de conciliación' => $report['summary']['unverified'],
-            'Total vigente verificado' => $this->amount($report['summary']['total']), 'Cobrado neto de cambio' => $this->amount($report['summary']['collected']),
+            ($report['area'] === 'contaduria' ? 'Total neto de movimientos' : 'Total vigente verificado') => $this->amount($report['summary']['total']), 'Cobrado neto de cambio' => $this->amount($report['summary']['collected']),
             'Crédito pendiente al emitir (no saldo actual CXC)' => $this->amount($report['summary']['credit']),
             'Documentos anulados' => $report['summary']['annulled'], 'Importe original de anulados (no devolución)' => $this->amount($report['summary']['annulledAmount'])];
         foreach ($report['summary']['methods'] as $method => $value) {
@@ -138,7 +141,9 @@ class ReportExportService
                 $summary->getStyle('B'.$row)->getNumberFormat()->setFormatCode('"$"#,##0.00;[Red]("$"#,##0.00)');
             }
         }
-        $summary->setCellValue('A'.(count($values) + 5), 'Los totales vigentes excluyen anulados y documentos con importes o identidad por conciliar.');
+        $summary->setCellValue('A'.(count($values) + 5), $report['area'] === 'contaduria'
+            ? 'La emisión conserva sus importes; la anulación los resta en su propia fecha. Celeste: emisión de otro mes. No implica devolución de dinero.'
+            : 'Los totales vigentes excluyen anulados y documentos con importes o identidad por conciliar.');
         $summary->setCellValue('A'.(count($values) + 6), 'Los importes desconocidos se dejan en blanco; no se estiman.');
         $book->setActiveSheetIndex(0);
         try {

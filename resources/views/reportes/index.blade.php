@@ -1,6 +1,6 @@
 <x-layouts::app :title="'Reportes · '.($area === 'libreria' ? 'Librería' : 'Contaduría')">
     @php
-        $states = [['value' => 'vigentes', 'label' => 'Vigentes'], ['value' => 'anulados', 'label' => 'Anulados'], ['value' => 'todos', 'label' => 'Vigentes y anulados']];
+        $states = [['value' => 'vigentes', 'label' => $area === 'contaduria' ? 'Movimientos (incluye anulaciones)' : 'Vigentes'], ['value' => 'anulados', 'label' => 'Anulados'], ['value' => 'todos', 'label' => 'Vigentes y anulados']];
         $formats = [['value' => 'pdf', 'label' => 'PDF'], ['value' => 'csv', 'label' => 'CSV'], ['value' => 'xlsx', 'label' => 'Excel (.xlsx)']];
         $views = [['value' => 'detalle', 'label' => 'Detalle de documentos'], ['value' => 'partidas', 'label' => 'Partidas contables']];
         $registers = [['value' => 'all', 'label' => 'Todas las cajas'], ...array_map(fn ($code) => ['value' => $code, 'label' => $code], ['P001', 'P002', 'P003', 'P004'])];
@@ -118,9 +118,9 @@
                         <div class="mt-3 space-y-2">
                             <p>{{ $area === 'contaduria' ? 'Se incluyen los documentos del origen seleccionado. Las copias integradas se excluyen y V2 prevalece cuando representa la misma operación.' : 'Se incluyen únicamente documentos emitidos en Facturación V2.' }}</p>
                             <p>El efectivo se presenta neto de cambio. Los cobros de CXC no se suman como nuevas ventas. El crédito pendiente corresponde a la emisión, no al saldo actual de CXC.</p>
-                            <p>Los anulados se muestran aparte y no representan devoluciones. Los datos incompletos se identifican para revisión; no se estiman.</p>
+                            <p>En Contaduría, la emisión mantiene su importe y la anulación agrega su movimiento negativo con fecha propia. Si corresponde a otro mes, se resalta en celeste en PDF y Excel. No representa una devolución de dinero. Los datos incompletos requieren revisión.</p>
                             @if($area === 'contaduria')
-                                <p>Las partidas se acumulan por día y cuenta, excepto CXC, bancos y auxiliares V1. Mantienen cargos y abonos separados y las columnas CUENTA, CONCEPTO1, CONCEPTO2, CONTRA, CARGO y ABONO. Solo se generan para documentos vigentes y se bloquean ante datos incompletos o diferencias. El costo procede del kardex histórico. Los documentos V1 sin datos verificables bloquean las partidas.</p>
+                                <p>Las partidas se acumulan por día y cuenta, excepto CXC, bancos, auxiliares V1 y documentos anulados, que conservan su referencia. Mantienen cargos y abonos separados y las seis columnas habituales. Las anulaciones revierten los importes originales; los datos incompletos bloquean las partidas. El costo procede del kardex histórico.</p>
                             @endif
                         </div>
                     </details>
@@ -184,7 +184,7 @@
                     <div class="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs leading-6 text-zinc-500">
                         <p><strong class="text-brand-ink">Consumidor final:</strong> detalle por DTE, con cliente y conceptos. Los resúmenes seleccionados se generan como documentos independientes.</p>
                         <p><strong class="text-brand-ink">Contribuyentes:</strong> detalle por documento y cuadro final de operaciones de ventas 01 y 03.</p>
-                        <p>Se utilizan los comprobantes electrónicos confirmados por Hacienda. Los anulados se identifican sin sumar; pendientes y rechazados se excluyen. Esta etapa no incluye notas de crédito, débito ni exportaciones.</p>
+                        <p>Se utilizan los comprobantes electrónicos confirmados por Hacienda. La emisión conserva su importe y la anulación agrega un movimiento negativo en su fecha: juntos si son del mismo mes; celeste si corresponde a otro mes. Pendientes y rechazados se excluyen. Esta etapa no incluye notas de crédito, débito ni exportaciones.</p>
                         @if(config('services.factec.environment', '00') !== '01')<p class="font-semibold text-amber-700">Ambiente de pruebas: este libro no utiliza documentos de producción.</p>@endif
                     </div>
                     <div class="flex flex-wrap justify-end gap-3 border-t border-zinc-200 pt-4">

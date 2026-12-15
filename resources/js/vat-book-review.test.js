@@ -30,9 +30,14 @@ function setup(responses) {
 }
 
 test('generating a blocked VAT book opens the review without downloading or hiding the causes', async () => {
-    const { state, calls, shown, saved } = setup([json({ ready: false, issues: [issue], filters })]);
+    const { state, calls, shown, saved } = setup([
+        json({ errors: { vat_book_review: ['Hay documentos por revisar.'] } }, 422),
+        json({ ready: false, issues: [issue], filters }),
+    ]);
     await state.generate({ fields: filters });
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
+    assert.equal(new URL(calls[0].url).pathname, '/download');
+    assert.equal(new URL(calls[1].url).pathname, '/review');
     assert.equal(saved.length, 0);
     assert.deepEqual(shown, ['vat-book-review']);
     assert.equal(state.busy, false);
@@ -43,23 +48,26 @@ test('generating a blocked VAT book opens the review without downloading or hidi
     assert.equal(new URL(state.diagnosticUrl).searchParams.get('from'), filters.from);
 });
 
-test('an approved VAT review downloads the selected format and uses JSON validation errors', async () => {
-    const { state, calls, saved } = setup([json({ ready: true, issues: [], filters }), new Response('%PDF-test', { headers: { 'content-type': 'application/pdf' } })]);
+test('generating a valid VAT book downloads directly without a duplicate review request', async () => {
+    const { state, calls, saved } = setup([new Response('%PDF-test', { headers: { 'content-type': 'application/pdf' } })]);
     await state.generate({ fields: filters });
     assert.equal(saved.length, 1);
     assert.equal(saved[0].filename, 'libro-iva-03-2026-12-01-2026-12-14.pdf');
-    assert.equal(calls[1].options.headers.Accept, 'application/json');
+    assert.equal(calls.length, 1);
+    assert.equal(new URL(calls[0].url).pathname, '/download');
+    assert.equal(calls[0].options.headers.Accept, 'application/json');
     assert.equal(state.busy, false);
     assert.match(state.notice, /descargado correctamente/);
 });
 
 test('a change between review and export reopens the live diagnosis and never saves an invalid report', async () => {
     const { state, shown, saved } = setup([
-        json({ ready: true, issues: [], filters }),
         json({ errors: { vat_book_review: ['Cambió la confirmación del DTE.'] } }, 422),
         json({ ready: false, issues: [issue], filters }),
     ]);
-    await state.generate({ fields: filters });
+    state.filters = new URLSearchParams(filters).toString();
+    state.reviewData = { ready: true, issues: [], filters };
+    await state.generateReviewed();
     assert.equal(saved.length, 0);
     assert.deepEqual(shown, ['vat-book-review']);
     assert.equal(state.reviewData.ready, false);
@@ -68,7 +76,7 @@ test('a change between review and export reopens the live diagnosis and never sa
 });
 
 test('separate summaries are downloaded as one ZIP without using the selected document extension', async () => {
-    const { state, saved } = setup([json({ ready: true, issues: [], filters }), new Response(new Uint8Array([80, 75, 3, 4, 1, 2, 3]), { headers: { 'content-type': 'application/zip' } })]);
+    const { state, saved } = setup([new Response(new Uint8Array([80, 75, 3, 4, 1, 2, 3]), { headers: { 'content-type': 'application/zip' } })]);
     await state.generate({ fields: { ...filters, document_type: '01', include_dte_range: '1' } });
     assert.equal(saved.length, 1);
     assert.equal(saved[0].filename, 'libro-iva-01-2026-12-01-2026-12-14.zip');
@@ -103,7 +111,7 @@ test('DTE detail uses the authorized read only endpoint and returns to the same 
 test('ZIP downloads accept alternate or missing MIME headers using the file signature', async () => {
     for (const mime of ['application/x-zip-compressed', 'application/octet-stream', null]) {
         const headers = mime ? { 'content-type': mime } : {};
-        const { state, saved } = setup([json({ ready: true, issues: [], filters }), new Response(new Uint8Array([80, 75, 3, 4, 1]), { headers })]);
+        const { state, saved } = setup([new Response(new Uint8Array([80, 75, 3, 4, 1]), { headers })]);
         await state.generate({ fields: { ...filters, document_type: '01', include_daily_summary: '1' } });
         assert.equal(saved.length, 1);
         assert.match(saved[0].filename, /\.zip$/);
@@ -112,14 +120,14 @@ test('ZIP downloads accept alternate or missing MIME headers using the file sign
 });
 
 test('an Excel binary response remains XLSX and is not confused with a ZIP of summaries', async () => {
-    const { state, saved } = setup([json({ ready: true, issues: [], filters }), new Response(new Uint8Array([80, 75, 3, 4, 1]), { headers: { 'content-type': 'application/octet-stream' } })]);
+    const { state, saved } = setup([new Response(new Uint8Array([80, 75, 3, 4, 1]), { headers: { 'content-type': 'application/octet-stream' } })]);
     await state.generate({ fields: { ...filters, format: 'xlsx' } });
     assert.equal(saved.length, 1);
     assert.match(saved[0].filename, /\.xlsx$/);
 });
 
 test('a successful HTML response is diagnosed rather than downloaded as a report', async () => {
-    const { state, saved } = setup([json({ ready: true, issues: [], filters }), new Response('<!DOCTYPE html><html>Inicio</html>', { headers: { 'content-type': 'text/html' } })]);
+    const { state, saved } = setup([new Response('<!DOCTYPE html><html>Inicio</html>', { headers: { 'content-type': 'text/html' } })]);
     await state.generate({ fields: filters });
     assert.equal(saved.length, 0);
     assert.match(state.error, /descarga/);
@@ -129,7 +137,7 @@ test('a successful HTML response is diagnosed rather than downloaded as a report
 });
 
 test('gateway timeouts report the HTTP status even when Laravel provides no JSON error', async () => {
-    const { state, saved } = setup([json({ ready: true, issues: [], filters }), new Response('<html>Gateway Timeout</html>', { status: 504, headers: { 'content-type': 'text/html' } })]);
+    const { state, saved } = setup([new Response('<html>Gateway Timeout</html>', { status: 504, headers: { 'content-type': 'text/html' } })]);
     await state.generate({ fields: filters });
     assert.equal(saved.length, 0);
     assert.match(state.error, /HTTP 504/);
@@ -139,7 +147,7 @@ test('gateway timeouts report the HTTP status even when Laravel provides no JSON
 
 test('review failures identify the failing stage and server status', async () => {
     const { state, saved, calls } = setup([new Response('<html>Error</html>', { status: 502, headers: { 'content-type': 'text/html' } })]);
-    await state.generate({ fields: filters });
+    await state.review({ fields: filters });
     assert.equal(saved.length, 0);
     assert.equal(calls.length, 1);
     assert.match(state.error, /revisión/);

@@ -17,7 +17,7 @@ use Throwable;
 
 class LegacyDocumentReportService
 {
-    public function __construct(private CashMovementCalculator $money) {}
+    public function __construct(private CashMovementCalculator $money, private ReportAnnulmentService $annulments) {}
 
     /** @param array<string, mixed> $filters
      * @return list<array<string, mixed>>
@@ -41,7 +41,12 @@ class LegacyDocumentReportService
      */
     private function sales(Connection $db, array $filters): array
     {
-        $query = $db->table('public.ventas')->whereBetween('fecha_sistema', [$filters['from'], $filters['to']])
+        $query = $db->table('public.ventas')->where('total', '>=', 0)->where('fecha_sistema', '<=', $filters['to'])->where(function ($query) use ($filters): void {
+            $query->where('fecha_sistema', '>=', $filters['from']);
+            if ($filters['annulment_movements'] ?? false) {
+                $query->orWhere('anulado', true);
+            }
+        })
             ->where(fn ($q) => $q->whereNull('operacion')->orWhere('operacion', '!=', '05'));
         if ($filters['register'] !== 'all') {
             $query->whereRaw('UPPER(TRIM(numero_control)) LIKE ?', ['%'.$filters['register'].'-%']);
@@ -64,6 +69,15 @@ class LegacyDocumentReportService
         $fiscal = $this->fiscalDocuments(array_values($sales->pluck('numero_factura')->all()), array_values($sales->filter(fn ($sale): bool => ReportIdentityService::normalize($sale->numero_factura) === '')->pluck('numero_control')->all()));
         $inventory = $this->inventory($db, [...array_values($sales->pluck('numero_factura')->all()), ...array_column(array_column($fiscal, 'identificacion'), 'codigoGeneracion')]);
         $rows = [];
+        $negativeDates = [];
+        foreach (array_chunk($sales->pluck('numero_control')->all(), 500) as $chunk) {
+            foreach ($db->table('public.ventas')->whereIn('numero_control', $chunk)->where('total', '<', 0)->where('anulado', true)->get() as $negative) {
+                $date = $this->annulments->date($negative->fecha_venta ?? $negative->fecha_sistema);
+                if ($date !== null) {
+                    $negativeDates[$negative->numero_control][abs(ReceiptMoney::cents($negative->total))][$date] = true;
+                }
+            }
+        }
         foreach ($sales as $sale) {
             $number = trim((string) $sale->numero_control);
             preg_match('/^DTE-(01|03)-[A-Z0-9]{4}(P00[1-4])-\d+$/D', strtoupper($number), $identity);
@@ -74,6 +88,11 @@ class LegacyDocumentReportService
             }
             $row = $this->base($sale->id_venta, (string) $sale->fecha_sistema, $identity[2] ?? '', $number, $uuid, $document['receptor']['nombre'] ?? ($clients->get($sale->id_cliente)?->first()->nombre ?? 'Cliente V1 #'.$sale->id_cliente), (bool) $sale->anulado || ($document['_invalidated'] ?? false), $sale->total);
             $row['operator'] = 'Operador V1 #'.($sale->id_usuario ?? '');
+            $row['annulmentDate'] = $document['_annulmentDate'] ?? null;
+            if ($row['annulmentDate'] === null && $row['annulled']) {
+                $dates = array_keys($negativeDates[$sale->numero_control][ReceiptMoney::cents($sale->total)] ?? []);
+                $row['annulmentDate'] = count($dates) === 1 ? $dates[0] : null;
+            }
             $row['state'] = $row['annulled'] ? 'ANULADO' : (empty($sale->sello_recepcion) ? 'Sin confirmar' : 'Aceptado');
             $row['type'] = $identity[1] ?? '';
             $row['operation'] = (string) $sale->operacion;
@@ -106,7 +125,12 @@ class LegacyDocumentReportService
         if (! $db->getSchemaBuilder()->hasTable('public.libreria_recibo_documentos')) {
             throw ValidationException::withMessages(['report' => 'V1 no tiene disponible el vínculo de recibos integrados. No es seguro exportar sin comprobar las copias V2.']);
         }
-        $query = $db->table('public.recibos as r')->whereBetween('r.fecha_sistema', [$filters['from'], $filters['to']])
+        $query = $db->table('public.recibos as r')->where('r.fecha_sistema', '<=', $filters['to'])->where(function ($query) use ($filters): void {
+            $query->where('r.fecha_sistema', '>=', $filters['from']);
+            if ($filters['annulment_movements'] ?? false) {
+                $query->orWhere('r.anulado', true);
+            }
+        })
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('public.libreria_recibo_documentos as link')->whereColumn('link.legacy_receipt_id', 'r.id'));
         if ($filters['register'] !== 'all') {
             $query->where('r.numero_caja', $filters['register']);
@@ -121,9 +145,22 @@ class LegacyDocumentReportService
             $confirmations = $confirmations->keyBy('legacy_id');
         }
         $rows = [];
+        $annulments = [];
+        if ($db->getSchemaBuilder()->hasTable('public.recibos_anulados')) {
+            foreach (array_chunk($receipts->pluck('id')->all(), 500) as $chunk) {
+                foreach ($db->table('public.recibos_anulados')->whereIn('id_recibo', $chunk)->get() as $event) {
+                    $date = $this->annulments->date($event->fecha ?? null);
+                    if ($date !== null) {
+                        $annulments[$event->id_recibo][$date] = true;
+                    }
+                }
+            }
+        }
         foreach ($receipts as $receipt) {
             $row = $this->base($receipt->id, $receipt->fecha_sistema, (string) $receipt->numero_caja, 'V1-R-'.$receipt->id, (string) ($receipt->uuid_asignado ?? ''), (string) $receipt->nombre_cliente, (bool) $receipt->anulado, $receipt->precio);
             $row['student'] = (string) ($receipt->numero_carnet ?? '');
+            $dates = array_keys($annulments[$receipt->id] ?? []);
+            $row['annulmentDate'] = count($dates) === 1 ? $dates[0] : null;
             $row['description'] = (string) ($receipt->codigo_recibo ?? '');
             $row['observation'] = (string) ($receipt->observacion ?? '');
             $confirmation = $confirmations->get($receipt->id);
@@ -327,7 +364,7 @@ class LegacyDocumentReportService
         try {
             $db = DB::connection('dtesantacecilia');
             foreach (array_chunk($this->keys($uuids), 500) as $chunk) {
-                foreach ($db->table('public.dte_json')->whereIn(DB::raw('LOWER(TRIM(CAST(dte_id AS VARCHAR)))'), $chunk)->get(['dte_id', 'resultado', 'invalidado']) as $row) {
+                foreach ($db->table('public.dte_json')->whereIn(DB::raw('LOWER(TRIM(CAST(dte_id AS VARCHAR)))'), $chunk)->get() as $row) {
                     $this->rememberFiscal($result, ReportIdentityService::normalize($row->dte_id), $row);
                 }
             }
@@ -337,7 +374,7 @@ class LegacyDocumentReportService
                         $query->orWhereRaw('LOWER(CAST(resultado AS TEXT)) LIKE ?', ['%'.$number.'%']);
                     }
                 });
-                foreach ($query->get(['dte_id', 'resultado', 'invalidado']) as $row) {
+                foreach ($query->get() as $row) {
                     $document = $this->json($row->resultado);
                     $number = ReportIdentityService::normalize($document['identificacion']['numeroControl'] ?? '');
                     if (in_array($number, $chunk, true)) {
@@ -360,7 +397,7 @@ class LegacyDocumentReportService
         $invalidated = (bool) $row->invalidado || ($previous['_invalidated'] ?? false);
         $conflict = $previous['_conflict'] ?? false;
         if ($previous !== null) {
-            unset($previous['_invalidated'], $previous['_conflict']);
+            unset($previous['_invalidated'], $previous['_conflict'], $previous['_annulmentDate']);
         }
         if ($previous !== null && $previous != $document) {
             $conflict = true;
@@ -369,6 +406,7 @@ class LegacyDocumentReportService
             $document['_conflict'] = true;
         }
         $document['_invalidated'] = $invalidated;
+        $document['_annulmentDate'] = $this->annulments->fiscalDate($row) ?? ($result[$key]['_annulmentDate'] ?? null);
         $result[$key] = $document;
     }
 

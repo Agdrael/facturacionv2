@@ -75,6 +75,15 @@ function legacyDocumentReportSale(string $uuid, string $number = 'DTE-01-S004P00
     return $id;
 }
 
+function annulDocumentReportSale(int $journalId, User $user, string $date = '2026-11-20'): void
+{
+    $journal = DB::table('libreria.venta_dtes')->find($journalId);
+    DB::table('libreria.ventas')->where('id', $journal->venta_id)->update(['estado' => 'ANULADO']);
+    DB::table('libreria.venta_invalidaciones')->insert(['venta_dte_id' => $journalId, 'user_id' => $user->id,
+        'codigo_generacion' => (string) Str::uuid(), 'request_hash' => str_repeat('a', 64), 'documento' => '{}', 'estado' => 'ACEPTADO',
+        'sello_recepcion' => str_repeat('A', 40), 'confirmada_at' => $date.' 12:00:00', 'aplicada_at' => $date.' 12:00:00']);
+}
+
 test('sales reports use only V2 payments and show annulments without counting refunds', function () {
     $user = prepareDocumentReports($this);
     $id = documentReportSale($user);
@@ -88,7 +97,7 @@ test('sales reports use only V2 payments and show annulments without counting re
     expect($report['rows'])->toHaveCount(1);
     expect($report['summary'])->toMatchArray(['total' => 5650, 'collected' => 5650, 'credit' => 0, 'unverified' => 0, 'methods' => ['01' => 2650, '02' => 3000]]);
     expect($report['rows'][0])->toMatchArray(['exempt' => 0, 'taxed' => 5650, 'vat' => 650, 'fiscalIssue' => null]);
-    DB::table('libreria.ventas')->update(['estado' => 'ANULADO']);
+    annulDocumentReportSale($id, $user);
     $annulled = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['status' => 'todos']));
     expect($annulled['summary'])->toMatchArray(['total' => 0, 'collected' => 0, 'annulled' => 1, 'annulledAmount' => 5650]);
     Http::assertNothingSent();
@@ -102,6 +111,62 @@ test('credit reports show the amount pending at issue independently from collect
 
     expect($report['summary'])->toMatchArray(['total' => 5650, 'collected' => 1000, 'credit' => 4650]);
 });
+
+test('sale annulments retain historical costs and create balanced negative entries in their own period', function () {
+    $user = prepareDocumentReports($this);
+    DB::table('public.productos')->where('id_producto', 1)->update(['c_inv' => '11030101']);
+    $id = documentReportSale($user);
+    $inventory = DB::table('libreria.venta_dtes')->where('id', $id)->value('inventario_doc_id');
+    DB::statement('CREATE TABLE inv.inv_kardex (doc_id INTEGER, producto_id INTEGER, tipo_mov TEXT, propiedad TEXT, costo_total_mov NUMERIC)');
+    DB::table('inv.inv_kardex')->insert(['doc_id' => $inventory, 'producto_id' => 1, 'tipo_mov' => 'VENTA', 'propiedad' => 'PROPIO', 'costo_total_mov' => '7.50']);
+    annulDocumentReportSale($id, $user, '2026-12-02');
+    $service = app(DocumentReportService::class);
+    $november = $service->build($user, 'contaduria', 'ventas', documentReportFilters());
+    $december = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['from' => '2026-12-01', 'to' => '2026-12-14']));
+    expect($november['summary']['total'])->toBe(5650);
+    expect($december['rows'])->toHaveCount(1);
+    expect($december['rows'][0])->toMatchArray(['date' => '2026-12-02', 'total' => -5650, 'vat' => -650, 'previousMonth' => true, 'originalDate' => '2026-11-20']);
+    $journal = app(AccountingReportService::class)->build($december);
+    expect($journal['journalTotal'])->toBe(-6400);
+    $cost = collect($journal['journal']['rows'])->firstWhere('0', config('reports.cost_account'));
+    expect($cost[4])->toBe('-7.50');
+    foreach ($journal['journal']['rows'] as $entry) {
+        expect($entry[2])->toContain('ANULACIÓN DE OTRO MES')->toContain('2026-11-20')->toContain('2026-12-02');
+    }
+    $combined = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['to' => '2026-12-14']));
+    expect($combined['summary']['total'])->toBe(0);
+    expect(app(AccountingReportService::class)->build($combined)['journalTotal'])->toBe(0);
+    $library = $service->build($user, 'libreria', 'ventas', documentReportFilters(['register' => 'P004', 'status' => 'todos']));
+    expect($library['rows'])->toHaveCount(1);
+    expect($library['summary']['total'])->toBe(0);
+});
+
+test('receipt annulments pair within a month and appear alone in blue when reversing an earlier month', function (string $date, string $from, string $to, bool $previousMonth) {
+    $user = prepareDocumentReports($this);
+    $this->postJson(route('libreria.recibos.store'), receiptPayload())->assertCreated();
+    DB::table('libreria.receipts')->update(['status' => 'ANULADO', 'annulled_at' => $date.' 12:00:00']);
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'recibos', documentReportFilters(['from' => $from, 'to' => $to]));
+    expect(array_column($report['rows'], 'total'))->toBe($previousMonth ? [-1000] : [1000, -1000]);
+    $negative = $report['rows'][$previousMonth ? 0 : 1];
+    expect($negative)->toMatchArray(['date' => $date, 'reversal' => true, 'previousMonth' => $previousMonth]);
+    $journal = app(AccountingReportService::class)->build($report);
+    expect($journal['journalTotal'])->toBe($previousMonth ? -1000 : 0);
+    if ($previousMonth) {
+        $export = app(ReportExportService::class);
+        File::ensureDirectoryExists(storage_path('framework/testing'));
+        $target = storage_path('framework/testing/receipt-annulment.xlsx');
+        $export->xlsx($report, $target);
+        $book = IOFactory::load($target);
+        expect($book->getActiveSheet()->getStyle('A6')->getFill()->getStartColor()->getARGB())->toBe('FFDDF2FC');
+        expect($book->getActiveSheet()->getCell('M6')->getCalculatedValue())->toEqual(-10);
+        $book->disconnectWorksheets();
+        File::put(storage_path('framework/testing/receipt-annulment.pdf'), $export->pdf($report));
+        expect(view('reportes.pdf', ['report' => $journal, 'export' => $export])->render())->toContain('bgcolor="#DDF2FC"');
+    }
+})->with([
+    'same month' => ['2026-11-23', '2026-11-20', '2026-11-25', false],
+    'another month' => ['2026-12-02', '2026-12-01', '2026-12-14', true],
+]);
 
 test('receipts include original mixed payments once and never count their legacy integration copies', function () {
     $user = prepareDocumentReports($this);
@@ -344,6 +409,32 @@ function legacyAccountingInvoice(array $options = []): int
     return $id;
 }
 
+test('V1 negative sale copies identify the annulment date without being subtracted twice', function () {
+    $user = prepareLegacyAccounting($this);
+    $id = legacyAccountingInvoice(['annulled' => true]);
+    $db = DB::connection('receipt_legacy');
+    $original = $db->table('public.ventas')->where('id_venta', $id)->first();
+    $db->table('public.ventas')->insert(['id_venta' => $id + 1, 'numero_control' => $original->numero_control, 'numero_factura' => $original->numero_factura,
+        'total' => -10, 'anulado' => true, 'fecha_sistema' => '2026-12-02', 'operacion' => '05']);
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'ventas', documentReportFilters(['origin' => 'all', 'from' => '2026-12-01', 'to' => '2026-12-14']));
+    expect($report['rows'])->toHaveCount(1);
+    expect($report['rows'][0])->toMatchArray(['source' => 'V1', 'total' => -1000, 'date' => '2026-12-02', 'previousMonth' => true]);
+    expect($report['summary']['total'])->toBe(-1000);
+    expect(app(AccountingReportService::class)->build($report)['journalTotal'])->toBe(-1000);
+});
+
+test('V1 receipt annulments use their audit date and remain distinct from V2 integration copies', function () {
+    $user = prepareLegacyAccounting($this);
+    $db = DB::connection('receipt_legacy');
+    $id = $db->table('public.recibos')->insertGetId(['nombre_cliente' => 'Persona anterior', 'numero_caja' => 'P004', 'fecha_sistema' => '2026-11-20',
+        'cuenta_cargo' => '11010101', 'cuenta_abono' => '5101', 'codigo_recibo' => 'Donación', 'precio' => 10, 'anulado' => true, 'tarjeta' => false]);
+    $db->table('public.recibos_anulados')->insert(['id_recibo' => $id, 'fecha' => '2026-12-02 08:00:00']);
+    $report = app(DocumentReportService::class)->build($user, 'contaduria', 'recibos', documentReportFilters(['origin' => 'all', 'from' => '2026-12-01', 'to' => '2026-12-14']));
+    expect($report['rows'])->toHaveCount(1);
+    expect($report['rows'][0])->toMatchArray(['source' => 'V1', 'total' => -1000, 'date' => '2026-12-02', 'previousMonth' => true]);
+    expect(app(AccountingReportService::class)->build($report)['journalTotal'])->toBe(-1000);
+});
+
 test('combined accounting includes P004 V1 before bridge activation and groups the shared cash and income accounts', function () {
     $user = prepareLegacyAccounting($this);
     documentReportSale($user);
@@ -383,7 +474,7 @@ test('V2 owns copies by normalized UUID and unique control even when V1 has anot
     $report = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['from' => '2026-11-19', 'origin' => 'all']));
     expect($report['rows'])->toHaveCount(1);
     expect($report['summary']['total'])->toBe(5650);
-    DB::table('libreria.ventas')->update(['estado' => 'ANULADO']);
+    annulDocumentReportSale($id, $user);
     $report = $service->build($user, 'contaduria', 'ventas', documentReportFilters(['from' => '2026-11-19', 'origin' => 'all', 'status' => 'todos']));
     expect($report['summary']['annulled'])->toBe(1);
     expect($report['summary']['total'])->toBe(0);

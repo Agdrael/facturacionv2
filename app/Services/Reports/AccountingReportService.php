@@ -26,22 +26,30 @@ class AccountingReportService
     {
         abort_unless($report['area'] === 'contaduria', 403);
 
-        $this->require($report['filters']['status'] === 'vigentes', 'Las partidas se generan para documentos vigentes. Consulta las anulaciones en el detalle de documentos.');
+        $this->require($report['filters']['status'] !== 'anulados', 'Para generar partidas completas selecciona movimientos o todos los documentos.');
         if ($report['kind'] === 'ventas') {
             $this->loadProductsAndCosts($report['rows']);
         }
         $rows = [];
         $debit = $credit = 0;
         foreach ($report['rows'] as $document) {
-            $this->require(! $document['annulled'] && $document['paymentIssue'] === null, $document['number'].': sus importes requieren conciliación antes de exportar partidas.');
+            $this->require($document['paymentIssue'] === null, $document['number'].': sus importes requieren conciliación antes de exportar partidas.');
             $this->require(empty($document['identityIssue']) && empty($document['accountingIssue']), $document['number'].': '.($document['identityIssue'] ?? $document['accountingIssue'] ?? 'Revisa la identidad contable.'));
-            $entries = $report['kind'] === 'ventas' ? $this->sale($document) : $this->receipt($document);
+            $original = array_replace($document, $document['originalAmounts'] ?? []);
+            $entries = $report['kind'] === 'ventas' ? $this->sale($original) : $this->receipt($original);
             foreach ($entries as $entry) {
+                if ($document['reversal'] ?? false) {
+                    $entry['debit'] *= -1;
+                    $entry['credit'] *= -1;
+                }
                 $this->require(trim($entry['account']) !== '' && trim($entry['account']) !== '00', $document['number'].': falta una cuenta contable válida.');
                 $debit += $entry['debit'];
                 $credit += $entry['credit'];
                 $rows[] = [...$entry, 'date' => $document['date'], 'register' => $document['register'], 'source' => $document['source'],
-                    'number' => $document['number'], 'student' => $document['student'], 'references' => $document['references'] ?? []];
+                    'number' => $document['number'], 'student' => $document['student'], 'references' => $document['references'] ?? [],
+                    'annulled' => $document['annulled'], 'reversal' => $document['reversal'] ?? false, 'previousMonth' => $document['previousMonth'] ?? false,
+                    'originalDate' => $document['originalDate'] ?? $document['date'], 'annulmentDate' => $document['annulmentDate'] ?? null,
+                    'sortDate' => $document['sortDate'] ?? $document['date']];
             }
         }
         $this->require($debit === $credit, 'Las partidas no cuadran. Revisa las cuentas, impuestos e importes de origen.');

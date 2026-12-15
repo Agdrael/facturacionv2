@@ -17,7 +17,7 @@ use stdClass;
 
 class DocumentReportService
 {
-    public function __construct(private CashMovementCalculator $money, private ResolvePuntoVentaById $points, private LegacyDocumentReportService $legacy, private ReportIdentityService $identities) {}
+    public function __construct(private CashMovementCalculator $money, private ResolvePuntoVentaById $points, private LegacyDocumentReportService $legacy, private ReportIdentityService $identities, private ReportAnnulmentService $annulments) {}
 
     /** @param array<string, mixed> $filters
      * @return array<string, mixed> */
@@ -34,6 +34,7 @@ class DocumentReportService
         $register = $filters['register'] ?? ($area === 'libreria' ? $assigned : 'all');
         abort_if($area === 'libreria' && $register !== $assigned, 403, 'Solo puedes consultar los reportes de tu caja asignada.');
         $filters['register'] = $register;
+        $filters['annulment_movements'] = $area === 'contaduria';
         $rows = $filters['origin'] === 'v1' ? [] : ($kind === 'ventas' ? $this->sales($filters) : $this->receipts($filters));
         if ($filters['origin'] !== 'v2') {
             $legacy = $this->legacy->read($kind, $filters);
@@ -46,14 +47,25 @@ class DocumentReportService
             $rows = $kind === 'ventas' ? $this->identities->sales($rows, $legacy) : [...$rows, ...$legacy];
         }
         $this->require(count($rows) <= config('reports.max_documents'), 'Hay demasiados documentos. Reduce el período o selecciona una caja.');
-        $rows = array_values(array_filter($rows, fn (array $row): bool => $filters['status'] === 'todos' || $row['annulled'] === ($filters['status'] === 'anulados')));
-        usort($rows, fn (array $a, array $b): int => [$a['date'], $a['register'], $a['source'], $a['id']] <=> [$b['date'], $b['register'], $b['source'], $b['id']]);
+        if ($area === 'contaduria') {
+            $rows = $this->annulments->movements($rows, $filters, ['total', 'collected', 'credit', 'exempt', 'taxed', 'vat']);
+            if ($filters['status'] === 'anulados') {
+                $rows = array_values(array_filter($rows, fn (array $row): bool => $row['annulled']));
+            }
+        } else {
+            $rows = array_values(array_filter($rows, fn (array $row): bool => $filters['status'] === 'todos' || $row['annulled'] === ($filters['status'] === 'anulados')));
+            usort($rows, fn (array $a, array $b): int => [$a['date'], $a['register'], $a['source'], $a['id']] <=> [$b['date'], $b['register'], $b['source'], $b['id']]);
+        }
         $summary = ['total' => 0, 'collected' => 0, 'credit' => 0, 'annulled' => 0, 'annulledAmount' => 0, 'unverified' => 0, 'methods' => [], 'origins' => []];
         foreach ($rows as $row) {
-            if ($row['annulled']) {
+            if ($row['annulled'] && ($area !== 'contaduria' || ($row['reversal'] ?? false))) {
                 $summary['annulled']++;
-                $summary['annulledAmount'] += $row['total'] ?? 0;
-            } elseif ($row['paymentIssue'] !== null || ! empty($row['identityIssue'])) {
+                $summary['annulledAmount'] += abs($row['total'] ?? 0);
+            }
+            if ($row['annulled'] && $area !== 'contaduria') {
+                continue;
+            }
+            if ($row['paymentIssue'] !== null || ! empty($row['identityIssue'])) {
                 $summary['unverified']++;
             } else {
                 foreach (['total', 'collected', 'credit'] as $field) {
@@ -72,15 +84,6 @@ class DocumentReportService
             'title' => 'Reporte de '.$kind, 'methodLabels' => CashMovementCalculator::METHOD_LABELS];
     }
 
-    /** @param array<string, mixed> $filters */
-    private function dates(Builder $query, array $filters, string $column, string $register): void
-    {
-        $query->whereBetween($column, [$filters['from'], $filters['to']]);
-        if ($filters['register'] !== 'all') {
-            $query->where($register, $filters['register']);
-        }
-    }
-
     /** @return Collection<int, stdClass> */
     private function records(Builder $query): Collection
     {
@@ -96,8 +99,16 @@ class DocumentReportService
     {
         $query = DB::table('libreria.ventas as v')->join('libreria.venta_dtes as d', 'd.venta_id', '=', 'v.id')
             ->leftJoin('public.users as u', 'u.id', '=', 'd.user_id')->leftJoin('libreria.venta_invalidaciones as i', 'i.venta_dte_id', '=', 'd.id')
-            ->select(['v.*', 'd.id as journal_id', 'd.documento', 'd.cliente', 'd.pagos as payment_data', 'd.transmision_estado', 'd.inventario_doc_id', 'u.name as operator', 'i.aplicada_at']);
-        $this->dates($query, $filters, 'v.fecha', 'v.caja');
+            ->select(['v.*', 'd.id as journal_id', 'd.documento', 'd.cliente', 'd.pagos as payment_data', 'd.transmision_estado', 'd.inventario_doc_id', 'u.name as operator', 'i.aplicada_at', 'i.confirmada_at']);
+        $query->where('v.fecha', '<=', $filters['to'])->where(function ($query) use ($filters): void {
+            $query->where('v.fecha', '>=', $filters['from']);
+            if ($filters['annulment_movements']) {
+                $query->orWhere('v.estado', 'ANULADO')->orWhereNotNull('i.aplicada_at')->orWhereNotNull('i.confirmada_at');
+            }
+        });
+        if ($filters['register'] !== 'all') {
+            $query->where('v.caja', $filters['register']);
+        }
         $sales = $this->records($query->orderBy('v.id'));
         $details = $this->related('libreria.venta_detalles', 'venta_id', $this->ids($sales));
         $result = [];
@@ -105,9 +116,10 @@ class DocumentReportService
             $document = $this->json($sale->documento);
             $client = $this->json($sale->cliente);
             $row = $this->row('V2', $sale->id, $sale->fecha, $sale->caja, $sale->numero_control, $sale->uuidv4,
-                $client['name'] ?? '', $sale->operator ?? 'Usuario eliminado', $sale->estado === 'ANULADO' || $sale->aplicada_at !== null,
+                $client['name'] ?? '', $sale->operator ?? 'Usuario eliminado', $sale->estado === 'ANULADO' || $sale->aplicada_at !== null || $sale->confirmada_at !== null,
                 $sale->transmision_estado ?: 'PENDIENTE', $sale->total);
             $row['type'] = $sale->tipo_documento;
+            $row['annulmentDate'] = $this->annulments->date($sale->confirmada_at ?? $sale->aplicada_at);
             $row['operation'] = (string) $sale->operacion;
             $row['student'] = $details->get($sale->id, collect())->pluck('carnet_estudiante')->filter()->unique()->implode(', ');
             $row['description'] = $details->get($sale->id, collect())->pluck('nombre')->implode('; ');
@@ -133,7 +145,12 @@ class DocumentReportService
      * @return list<array<string, mixed>> */
     private function receipts(array $filters): array
     {
-        $query = DB::table('libreria.receipts')->where('created_at', '>=', CarbonImmutable::parse($filters['from'], 'America/El_Salvador')->startOfDay())
+        $query = DB::table('libreria.receipts')->where(function ($query) use ($filters): void {
+            $query->where('created_at', '>=', CarbonImmutable::parse($filters['from'], 'America/El_Salvador')->startOfDay());
+            if ($filters['annulment_movements']) {
+                $query->orWhere('status', 'ANULADO');
+            }
+        })
             ->where('created_at', '<', CarbonImmutable::parse($filters['to'], 'America/El_Salvador')->addDay()->startOfDay());
         if ($filters['register'] !== 'all') {
             $query->where('register', $filters['register']);
@@ -147,6 +164,7 @@ class DocumentReportService
                 $receipt->register, 'R-'.str_pad((string) $receipt->id, 8, '0', STR_PAD_LEFT), $receipt->uuid, $receipt->recipient_name,
                 $receipt->operator_name, $receipt->status === 'ANULADO', $receipt->status, $receipt->total);
             $lines = $details->get($receipt->id, collect());
+            $row['annulmentDate'] = $this->annulments->date($receipt->annulled_at);
             $row['lines'] = $lines->all();
             $row['description'] = $lines->pluck('description')->implode('; ');
             $row['references'] = $payments->get($receipt->id, collect())->pluck('reference')->filter()->unique()->values()->all();
