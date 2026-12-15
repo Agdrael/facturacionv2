@@ -31,13 +31,19 @@ export function createVatBookReview(config) {
             return url.toString();
         },
 
-        async failure(response) {
+        async failure(response, stage = 'consulta') {
             let payload = null;
             try { payload = await response.json(); } catch { /* A session redirect may return HTML. */ }
+            const contentType = response.headers.get('content-type') || 'sin Content-Type';
+            const status = `HTTP ${response.status}`;
+            const validation = Object.values(payload?.errors || {}).flat().join(' ');
             const message = response.status === 403 ? 'Tu cuenta ya no tiene permiso para consultar este reporte.'
-                : response.status === 401 || response.redirected ? 'Tu sesión cambió. Actualiza la página e inicia sesión nuevamente.'
-                    : response.status === 404 ? 'El documento no está disponible para el período seleccionado. Vuelve a comprobar.'
-                        : Object.values(payload?.errors || {}).flat().join(' ') || 'No se pudo completar la consulta. Reintenta.';
+                : response.status === 401 || response.status === 419 || response.redirected ? 'Tu sesión cambió. Actualiza la página e inicia sesión nuevamente.'
+                    : validation || ([408, 504].includes(response.status) ? `La ${stage} superó el tiempo de espera del servidor (${status}). Prueba un período más corto.`
+                        : [502, 503].includes(response.status) ? `El servidor web no pudo completar la ${stage} (${status}). Reintenta en unos momentos.`
+                            : response.status === 404 ? `No se encontró el recurso para la ${stage} (${status}). Actualiza la página y vuelve a comprobar.`
+                                : response.ok ? `La ${stage} recibió una respuesta inesperada (${status}; ${contentType}). Actualiza la página con Ctrl+F5 y reintenta.`
+                                    : `No se pudo completar la ${stage} (${status}; ${contentType}). Revisa el registro del servidor.`);
             const error = new Error(message);
             error.payload = payload;
             error.userFacing = true;
@@ -48,7 +54,7 @@ export function createVatBookReview(config) {
             const response = await fetch(this.url(this.config.reviewUrl), {
                 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin', cache: 'no-store',
             });
-            if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('application/json')) throw await this.failure(response);
+            if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('application/json')) throw await this.failure(response, 'revisión');
             const data = await response.json();
             if (typeof data.ready !== 'boolean' || !Array.isArray(data.issues)) throw new Error('La revisión no devolvió un diagnóstico válido. Reintenta.');
             this.reviewData = data;
@@ -106,11 +112,26 @@ export function createVatBookReview(config) {
 
         async download() {
             const response = await fetch(this.url(this.config.downloadUrl), { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
-            const contentType = response.headers.get('content-type') || '';
-            if (!response.ok || response.redirected || !['application/pdf', 'text/csv', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip'].some(type => contentType.includes(type))) throw await this.failure(response);
+            if (!response.ok || response.redirected) throw await this.failure(response, 'descarga');
             const filters = new URLSearchParams(this.filters);
-            const archive = contentType.includes('application/zip');
-            this.save(await response.blob(), `libro-iva-${filters.get('document_type')}-${filters.get('from')}-${filters.get('to')}.${archive ? 'zip' : filters.get('format')}`);
+            const contentType = (response.headers.get('content-type') || '').toLowerCase();
+            const disposition = response.headers.get('content-disposition') || '';
+            const attachment = (disposition.match(/\.(zip|xlsx|csv|pdf)(?=["';\s]|$)/i)?.[1] || '').toLowerCase();
+            const diagnostic = response.clone();
+            const blob = await response.blob();
+            const bytes = new Uint8Array(await blob.slice(0, 256).arrayBuffer());
+            const prefix = new TextDecoder().decode(bytes).replace(/^\uFEFF/, '').trimStart();
+            const isZip = bytes[0] === 80 && bytes[1] === 75 && [[3, 4], [5, 6], [7, 8]].some(([a, b]) => bytes[2] === a && bytes[3] === b);
+            const hasSummaries = ['include_daily_summary', 'include_dte_range'].some(key => filters.get(key) === '1');
+            let extension = '';
+            if (prefix.startsWith('%PDF-')) extension = 'pdf';
+            else if (isZip) extension = attachment === 'xlsx' || (attachment !== 'zip' && filters.get('format') === 'xlsx' && !hasSummaries) ? 'xlsx' : 'zip';
+            else if (filters.get('format') === 'csv' && !hasSummaries && !/^[<{\[]/.test(prefix)
+                && (['text/csv', 'application/csv'].some(type => contentType.includes(type)) || attachment === 'csv')) extension = 'csv';
+            if (!extension || !blob.size) throw await this.failure(diagnostic, 'descarga');
+            await diagnostic.body?.cancel();
+            const archive = extension === 'zip';
+            this.save(blob, `libro-iva-${filters.get('document_type')}-${filters.get('from')}-${filters.get('to')}.${extension}`);
             this.notice = archive ? 'Descarga completada: el ZIP contiene el detalle y cada resumen en archivos separados.' : 'Libro generado y descargado correctamente.';
         },
 
@@ -145,7 +166,7 @@ export function createVatBookReview(config) {
                 const response = await fetch(this.url(this.config.documentUrl.replace('__id__', String(issue.id))), {
                     headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin', cache: 'no-store',
                 });
-                if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('application/json')) throw await this.failure(response);
+                if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('application/json')) throw await this.failure(response, 'consulta del DTE');
                 this.documentData = await response.json();
             } catch (error) { this.documentError = error.userFacing ? error.message : 'No se pudo consultar el documento. Comprueba la conexión y reintenta.'; }
             finally { this.documentBusy = false; }
