@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Services\Libreria\DteHistoryDocumentService;
 use App\Services\Libreria\ReceiptMoney;
 use Carbon\CarbonImmutable;
+use Generator;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -128,15 +129,17 @@ class VatBookService
         $this->authorizeFilters($user, $filters);
         $started = hrtime(true);
         $issues = [];
-        $documents = $this->read($filters, $issues);
-        $readFinished = hrtime(true);
-        $checked = count($documents) + count($issues);
+        $checked = 0;
+        $documents = $this->read($filters, $issues, $checked);
+        $validationTime = 0;
         $rows = [];
         $excluded = ['PENDIENTE' => 0, 'RECHAZADO' => 0];
         $issuer = null;
         foreach ($documents as $document) {
+            $validationStarted = hrtime(true);
             if (isset($excluded[$document['state']])) {
                 $excluded[$document['state']]++;
+                $validationTime += hrtime(true) - $validationStarted;
 
                 continue;
             }
@@ -153,13 +156,14 @@ class VatBookService
             } catch (ValidationException $error) {
                 $issues[] = $this->diagnostics->issue($document, array_values(array_merge(...array_values($error->errors()))));
             }
+            $validationTime += hrtime(true) - $validationStarted;
         }
 
         Log::channel('reports')->info('VAT_BOOK_ANALYSIS', [
             'user_id' => $user->id, 'from' => $filters['from'], 'to' => $filters['to'], 'document_type' => $filters['document_type'],
             'checked' => $checked, 'issues' => count($issues),
-            'read_ms' => round(($readFinished - $started) / 1e6, 2),
-            'validation_ms' => round((hrtime(true) - $readFinished) / 1e6, 2),
+            'read_ms' => round((hrtime(true) - $started - $validationTime) / 1e6, 2),
+            'validation_ms' => round($validationTime / 1e6, 2),
         ]);
 
         usort($rows, fn (array $a, array $b): int => [$a['sortDate'], $a['number'], $a['uuid'], $a['reversal']] <=> [$b['sortDate'], $b['number'], $b['uuid'], $b['reversal']]);
@@ -169,11 +173,13 @@ class VatBookService
 
     /** @param array<string, mixed> $filters
      * @param list<array<string, mixed>> $issues
-     * @return list<array<string, mixed>> */
-    private function read(array $filters, array &$issues): array
+     * @return Generator<int, array<string, mixed>> */
+    private function read(array $filters, array &$issues, int &$checked): Generator
     {
         try {
             $db = DB::connection('dtesantacecilia');
+            $columns = array_values(array_intersect(['id', 'dte_id', 'resultado', 'respuesta2', 'respuesta_hacienda', 'procesado', 'invalidado', 'error', 'json_invalid', 'respuesta_invalid'],
+                $db->getSchemaBuilder()->getColumnListing('public.dte_json')));
             $query = $db->table('public.dte_json')->where(function ($query) use ($db, $filters): void {
                 foreach (['resultado' => 'identificacion', 'respuesta2' => 'body.identificacion'] as $column => $path) {
                     $date = $this->jsonText($db, $column, $path.'.fecEmi');
@@ -181,10 +187,12 @@ class VatBookService
                 }
                 $query->orWhere('invalidado', true);
             });
-            $records = $query->orderBy('id')->limit(config('reports.max_documents') + 1)->get();
-            $this->require($records->count() <= config('reports.max_documents'), 'Hay demasiados registros fiscales. Reduce el período del libro.');
-            $groups = [];
+            $records = $query->select($columns)->limit(config('reports.max_documents') + 1)->lazyById(25);
+            $keys = [];
+            $controls = [];
+            $count = 0;
             foreach ($records as $record) {
+                $this->require(++$count <= config('reports.max_documents'), 'Hay demasiados registros fiscales. Reduce el período del libro.');
                 $row = $this->documents->fromRow($record);
                 $row['annulmentDate'] = $row['invalidated'] ? $this->annulments->fiscalDate($record) : null;
                 $types = $filters['document_type'] === '03' ? ['01', '03'] : ['01'];
@@ -193,81 +201,91 @@ class VatBookService
                     continue;
                 }
                 if ($row['uuid'] === '') {
+                    $checked++;
                     $issues[] = $this->diagnostics->issue($row, ['El registro fiscal #'.$row['id'].' no identifica su código de generación.']);
 
                     continue;
                 }
-                $groups[$row['uuid']][$row['id']] = $row;
+                $keys[$row['uuid']] = true;
+                $controls[$row['number']][$row['uuid']] = true;
             }
+            unset($records, $record, $row);
             // Verify every stored copy, including copies whose date differs from the requested period.
-            foreach (array_chunk(array_keys($groups), 250) as $uuids) {
+            foreach (array_chunk(array_keys($keys), 50) as $uuids) {
+                $groups = [];
                 $copies = $db->table('public.dte_json')->where(function ($query) use ($db, $uuids): void {
                     $query->whereIn(DB::raw('UPPER(TRIM(dte_id))'), $uuids);
                     foreach (['resultado' => 'identificacion', 'respuesta2' => 'body.identificacion'] as $column => $path) {
                         $query->orWhereIn(DB::raw('UPPER(TRIM('.$this->jsonText($db, $column, $path.'.codigoGeneracion').'))'), $uuids);
                     }
-                })->orderBy('id')->limit(config('reports.max_documents') + 1)->get();
-                $this->require($copies->count() <= config('reports.max_documents'), 'Hay demasiadas copias fiscales para verificar el libro. Reduce el período.');
+                })->select($columns)->limit(config('reports.max_documents') + 1)->lazyById(25);
+                $copyCount = 0;
                 foreach ($copies as $copy) {
+                    $this->require(++$copyCount <= config('reports.max_documents'), 'Hay demasiadas copias fiscales para verificar el libro. Reduce el período.');
                     $row = $this->documents->fromRow($copy);
                     $row['annulmentDate'] = $row['invalidated'] ? $this->annulments->fiscalDate($copy) : null;
-                    $key = isset($groups[$row['uuid']]) ? $row['uuid'] : $row['record_uuid'];
-                    if (isset($groups[$key]) && $row['environment'] === config('services.factec.environment', '00')) {
-                        $groups[$key][$row['id']] = $row;
+                    $key = in_array($row['uuid'], $uuids, true) ? $row['uuid'] : $row['record_uuid'];
+                    if (in_array($key, $uuids, true) && $row['environment'] === config('services.factec.environment', '00')) {
+                        $this->rememberCopy($groups, $key, $row);
                     }
                 }
-            }
-            $result = [];
-            $controls = [];
-            foreach ($groups as $uuid => $copies) {
-                $first = reset($copies);
-                $confirmed = null;
-                $messages = [];
-                foreach ($copies as $copy) {
-                    if ($copy['uuid'] !== $uuid || $copy['record_uuid'] !== $uuid || $this->canonical($first['fiscal']) !== $this->canonical($copy['fiscal'])) {
-                        $messages[] = 'Hay copias contradictorias del DTE '.$uuid.' (registros #'.$first['id'].' y #'.$copy['id'].').';
-                        $messages = [...$messages, ...$this->diagnostics->differences($first['fiscal'], $copy['fiscal'])];
+                unset($copies, $copy);
+                foreach ($groups as $uuid => $group) {
+                    $checked++;
+                    $row = $group['confirmed'] ?? $group['first'];
+                    $messages = $group['messages'];
+                    if (count($controls[$row['number']] ?? []) > 1) {
+                        $messages[] = 'El número de control '.$row['number'].' tiene más de un código de generación: '.implode(', ', array_keys($controls[$row['number']])).'.';
                     }
-                    if (in_array($copy['state'], ['ACEPTADO', 'ANULADO'], true)) {
-                        $confirmed = ($confirmed !== null && $confirmed['state'] === 'ANULADO') ? $confirmed : $copy;
+                    if ($group['confirmed'] !== null && $group['invalidated']) {
+                        $row['state'] = 'ANULADO';
+                        $dates = array_keys($group['dates']);
+                        if (count($dates) > 1) {
+                            $messages[] = 'Las copias conservan fechas de invalidación contradictorias.';
+                        }
+                        $row['annulmentDate'] = $dates[0] ?? null;
                     }
-                    if ($copy['response_uuid'] !== '' && $copy['response_uuid'] !== $uuid) {
-                        $messages[] = 'La confirmación de Hacienda del registro #'.$copy['id'].' no corresponde al DTE '.$uuid.'.';
-                    }
-                }
-                if ($messages !== []) {
-                    $issues[] = $this->diagnostics->issue($first, $messages, array_values($copies));
-
-                    continue;
-                }
-                $row = $confirmed ?? $first;
-                if ($confirmed !== null && array_filter($copies, fn (array $copy): bool => $copy['invalidated'])) {
-                    $row['state'] = 'ANULADO';
-                    $dates = array_values(array_unique(array_filter(array_column(array_filter($copies, fn (array $copy): bool => $copy['invalidated']), 'annulmentDate'))));
-                    if (count($dates) > 1) {
-                        $issues[] = $this->diagnostics->issue($row, ['Las copias conservan fechas de invalidación contradictorias.']);
+                    if ($messages !== []) {
+                        $issues[] = $this->diagnostics->issue($row, $messages, $group['copies']);
 
                         continue;
                     }
-                    $row['annulmentDate'] = $dates[0] ?? null;
+                    yield $row;
                 }
-                $controls[$row['number']][] = $uuid;
-                $result[] = $row;
+                unset($groups, $group, $row);
             }
-            foreach ($result as $index => $row) {
-                if (count(array_unique($controls[$row['number']])) > 1) {
-                    $issues[] = $this->diagnostics->issue($row, ['El número de control '.$row['number'].' tiene más de un código de generación: '.implode(', ', $controls[$row['number']]).'.']);
-                    unset($result[$index]);
-                }
-            }
-
-            return array_values($result);
         } catch (ValidationException $error) {
             throw $error;
         } catch (Throwable $error) {
             report($error);
             throw ValidationException::withMessages(['report' => 'No se pudo consultar el almacén fiscal de DTE. No se generará un libro incompleto.']);
         }
+    }
+
+    /** @param array<string, array<string, mixed>> $groups
+     * @param array<string, mixed> $row */
+    private function rememberCopy(array &$groups, string $uuid, array $row): void
+    {
+        $hash = hash('sha256', json_encode($this->canonical($row['fiscal']), JSON_THROW_ON_ERROR));
+        $groups[$uuid] ??= ['first' => $row, 'hash' => $hash, 'confirmed' => null, 'messages' => [], 'copies' => [], 'dates' => [], 'invalidated' => false];
+        $group = &$groups[$uuid];
+        if ($row['uuid'] !== $uuid || $row['record_uuid'] !== $uuid || $hash !== $group['hash']) {
+            $group['messages'][] = 'Hay copias contradictorias del DTE '.$uuid.' (registros #'.$group['first']['id'].' y #'.$row['id'].').';
+            $group['messages'] = [...$group['messages'], ...$this->diagnostics->differences($group['first']['fiscal'], $row['fiscal'])];
+        }
+        if (in_array($row['state'], ['ACEPTADO', 'ANULADO'], true) && ($group['confirmed'] === null || $group['confirmed']['state'] !== 'ANULADO')) {
+            $group['confirmed'] = $row;
+        }
+        if ($row['response_uuid'] !== '' && $row['response_uuid'] !== $uuid) {
+            $group['messages'][] = 'La confirmación de Hacienda del registro #'.$row['id'].' no corresponde al DTE '.$uuid.'.';
+        }
+        if ($row['invalidated']) {
+            $group['invalidated'] = true;
+            if ($row['annulmentDate'] !== null) {
+                $group['dates'][$row['annulmentDate']] = true;
+            }
+        }
+        $group['copies'][] = $this->diagnostics->copy($row);
     }
 
     /** @param literal-string $column

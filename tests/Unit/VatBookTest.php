@@ -14,6 +14,7 @@ use Laravel\WorkOS\Http\Middleware\ValidateSessionWithWorkOS;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 require_once __DIR__.'/../Fixtures/AccessDatabase.php';
@@ -30,6 +31,56 @@ beforeEach(function () {
     $this->withoutMiddleware([ValidateSessionWithWorkOS::class, EnsureUserIsEmpleado::class]);
     $this->travelTo(now('America/El_Salvador')->setDate(2026, 12, 14)->setTime(10, 0));
     Http::preventStrayRequests();
+});
+
+test('large fiscal queries and CSV generation finish below 128 MB without loading archived payloads', function () {
+    $code = <<<'PHP'
+require 'vendor/autoload.php';
+$app = require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$sqlite = ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''];
+config(['database.default' => 'sqlite', 'database.connections.sqlite' => $sqlite, 'database.connections.dtesantacecilia' => $sqlite,
+    'services.factec.environment' => '01', 'logging.channels.reports' => ['driver' => 'null']]);
+Illuminate\Support\Facades\DB::purge('dtesantacecilia');
+$db = Illuminate\Support\Facades\DB::connection('dtesantacecilia');
+$db->statement("ATTACH DATABASE ':memory:' AS public");
+$db->statement('CREATE TABLE public.dte_json (id INTEGER PRIMARY KEY, dte_id TEXT, resultado TEXT, respuesta2 TEXT, respuesta_hacienda TEXT, procesado BOOLEAN, invalidado BOOLEAN, error TEXT, json_invalid TEXT, respuesta_invalid TEXT, archived_payload TEXT)');
+$archived = str_repeat('A', 524288);
+$lines = array_fill(0, 100, ['tipoItem' => 2, 'codigo' => 'SERV', 'descripcion' => 'Servicio de prueba con descripción extensa para verificar memoria',
+    'cantidad' => 1, 'precioUni' => 1.13, 'ventaGravada' => 1.13, 'ventaExenta' => 0, 'ventaNoSuj' => 0]);
+$db->transaction(function () use ($db, $archived, $lines): void {
+    for ($index = 1; $index <= 400; $index++) {
+        $uuid = sprintf('12345678-1234-4234-8234-%012d', $index);
+        $document = ['identificacion' => ['ambiente' => '01', 'tipoDte' => '01', 'fecEmi' => '2026-12-09', 'horEmi' => '08:00:00', 'codigoGeneracion' => $uuid,
+            'numeroControl' => 'DTE-01-S004P001-'.str_pad((string) $index, 15, '0', STR_PAD_LEFT)],
+            'emisor' => ['nit' => '05113004570014', 'nrc' => '406023', 'nombre' => 'Emisor de prueba'], 'receptor' => ['nombre' => 'Persona de prueba'],
+            'cuerpoDocumento' => $lines, 'resumen' => ['totalNoSuj' => 0, 'totalExenta' => 0, 'totalGravada' => 113, 'totalIva' => 13, 'totalPagar' => 113, 'montoTotalOperacion' => 113]];
+        $reply = ['body' => [...$document, 'respuestaHacienda' => ['estado' => 'PROCESADO', 'ambiente' => '01', 'codigoGeneracion' => $uuid, 'selloRecibido' => str_repeat('B', 40)]]];
+        $db->table('public.dte_json')->insert(['id' => $index, 'dte_id' => $uuid, 'resultado' => json_encode($document), 'respuesta2' => json_encode($reply),
+            'procesado' => true, 'invalidado' => false, 'archived_payload' => $archived]);
+    }
+});
+unset($archived, $lines);
+Illuminate\Support\Facades\Gate::define('contaduria.reportes.ventas', fn (): bool => true);
+$user = App\Models\User::factory()->make(['id' => 1, 'name' => 'Prueba aislada']);
+$report = $app->make(App\Services\Reports\VatBookService::class)->build($user, ['from' => '2026-12-01', 'to' => '2026-12-14', 'document_type' => '01', 'format' => 'csv']);
+$stream = fopen('php://temp', 'w+');
+$app->make(App\Services\Reports\VatBookExportService::class)->csv($report, $stream);
+$bytes = ftell($stream);
+fclose($stream);
+echo json_encode(['peak' => memory_get_peak_usage(true), 'count' => $report['count'], 'total' => $report['totals']['total'], 'bytes' => $bytes], JSON_THROW_ON_ERROR);
+PHP;
+    $process = new Process([PHP_BINARY, '-d', 'memory_limit=128M', '-r', $code], base_path(),
+        ['APP_ENV' => 'testing', 'APP_DEBUG' => 'false', 'DB_CONNECTION' => 'sqlite', 'DB_DATABASE' => ':memory:', 'DB_URL' => '']);
+    $process->setTimeout(180);
+    $process->mustRun();
+    $result = json_decode($process->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+    expect($result['count'])->toBe(400);
+    expect($result['total'])->toBe(4520000);
+    expect($result['bytes'])->toBeGreaterThan(10000);
+    expect($result['peak'])->toBeLessThan(128 * 1024 * 1024);
+    File::ensureDirectoryExists(storage_path('framework/testing'));
+    File::put(storage_path('framework/testing/vat-query-memory.json'), json_encode($result, JSON_THROW_ON_ERROR));
 });
 
 function vatBookUser(TestCase $test): User

@@ -54,7 +54,14 @@ class VatBookDiagnosticService
         }
 
         return ['key' => $row['uuid'] ?: 'registro-'.$row['id'], ...$this->metadata($row), 'messages' => array_values(array_unique($messages)),
-            'checks' => $checks, 'copies' => array_map(fn (array $copy): array => [...$this->metadata($copy), 'checks' => $this->checks($copy)], $copies ?: [$row])];
+            'checks' => $checks, 'copies' => array_map(fn (array $copy): array => isset($copy['checks']) ? $copy : $this->copy($copy), $copies ?: [$row])];
+    }
+
+    /** @param array<string, mixed> $row
+     * @return array<string, mixed> */
+    public function copy(array $row): array
+    {
+        return [...$this->metadata($row), 'checks' => $this->checks($row)];
     }
 
     /** @param array<string, mixed> $row
