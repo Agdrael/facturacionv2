@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Reports;
 
+use App\Exceptions\VatBookReviewRequired;
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\ResolvePuntoVentaById;
 use App\Http\Requests\Reports\DownloadInventoryReportRequest;
@@ -11,7 +12,6 @@ use App\Services\Reports\AccountingReportService;
 use App\Services\Reports\DocumentReportService;
 use App\Services\Reports\InventoryReportService;
 use App\Services\Reports\ReportExportService;
-use App\Services\Reports\VatBookDownloadService;
 use App\Services\Reports\VatBookExportService;
 use App\Services\Reports\VatBookService;
 use Illuminate\Contracts\View\View;
@@ -56,9 +56,18 @@ class ReportController extends Controller
         return $this->respond($report, $format, $filename, $export);
     }
 
-    public function vatBook(DownloadVatBookRequest $request, VatBookService $reports, VatBookExportService $export): Response|StreamedResponse|BinaryFileResponse
+    public function vatBook(DownloadVatBookRequest $request, VatBookService $reports, VatBookExportService $export): Response|JsonResponse|StreamedResponse|BinaryFileResponse
     {
-        $report = $reports->build($request->user(), $request->validated());
+        try {
+            $report = $reports->build($request->user(), $request->validated());
+        } catch (VatBookReviewRequired $error) {
+            if (! $request->expectsJson()) {
+                throw $error;
+            }
+
+            return response()->json(['message' => $error->getMessage(), 'errors' => $error->errors(), 'review' => $error->review], 422)
+                ->header('Cache-Control', 'private, no-store');
+        }
         $format = $request->validated('format');
         $filename = 'libro-iva-'.$report['filters']['document_type'].'-'.$report['filters']['from'].'-'.$report['filters']['to'].'.'.$format;
         if ($report['summaries'] !== []) {
@@ -76,21 +85,6 @@ class ReportController extends Controller
     public function vatBookReview(DownloadVatBookRequest $request, VatBookService $reports): JsonResponse
     {
         return response()->json($reports->review($request->user(), $request->validated()))->header('Cache-Control', 'private, no-store');
-    }
-
-    public function vatBookStart(DownloadVatBookRequest $request, VatBookDownloadService $downloads): JsonResponse
-    {
-        return response()->json($downloads->start($request->user(), $request->validated()), 202)->header('Cache-Control', 'private, no-store');
-    }
-
-    public function vatBookStatus(Request $request, string $export, VatBookDownloadService $downloads): JsonResponse
-    {
-        return response()->json($downloads->status($request->user(), $export))->header('Cache-Control', 'private, no-store');
-    }
-
-    public function vatBookFile(Request $request, string $export, VatBookDownloadService $downloads): BinaryFileResponse
-    {
-        return $downloads->download($request->user(), $export);
     }
 
     public function vatBookDiagnostic(DownloadVatBookRequest $request, VatBookService $reports): Response

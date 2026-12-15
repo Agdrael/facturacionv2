@@ -1,7 +1,6 @@
 <?php
 
 use App\Http\Middleware\EnsureUserIsEmpleado;
-use App\Jobs\GenerateVatBook;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Reports\VatBookExportService;
@@ -10,7 +9,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Laravel\WorkOS\Http\Middleware\ValidateSessionWithWorkOS;
@@ -66,12 +64,18 @@ $db->transaction(function () use ($db, $archived, $lines): void {
 unset($archived, $lines);
 Illuminate\Support\Facades\Gate::define('contaduria.reportes.ventas', fn (): bool => true);
 $user = App\Models\User::factory()->make(['id' => 1, 'name' => 'Prueba aislada']);
+$scans = 0;
+Illuminate\Support\Facades\DB::listen(function (Illuminate\Database\Events\QueryExecuted $query) use (&$scans): void {
+    if (str_contains($query->sql, 'json_extract(')) {
+        $scans++;
+    }
+});
 $report = $app->make(App\Services\Reports\VatBookService::class)->build($user, ['from' => '2026-12-01', 'to' => '2026-12-14', 'document_type' => '01', 'format' => 'csv']);
 $stream = fopen('php://temp', 'w+');
 $app->make(App\Services\Reports\VatBookExportService::class)->csv($report, $stream);
 $bytes = ftell($stream);
 fclose($stream);
-echo json_encode(['peak' => memory_get_peak_usage(true), 'count' => $report['count'], 'total' => $report['totals']['total'], 'bytes' => $bytes], JSON_THROW_ON_ERROR);
+echo json_encode(['peak' => memory_get_peak_usage(true), 'count' => $report['count'], 'total' => $report['totals']['total'], 'bytes' => $bytes, 'json_scans' => $scans], JSON_THROW_ON_ERROR);
 PHP;
     $process = new Process([PHP_BINARY, '-d', 'memory_limit=128M', '-r', $code], base_path(),
         ['APP_ENV' => 'testing', 'APP_DEBUG' => 'false', 'DB_CONNECTION' => 'sqlite', 'DB_DATABASE' => ':memory:', 'DB_URL' => '']);
@@ -82,26 +86,19 @@ PHP;
     expect($result['total'])->toBe(4520000);
     expect($result['bytes'])->toBeGreaterThan(10000);
     expect($result['peak'])->toBeLessThan(128 * 1024 * 1024);
+    expect($result['json_scans'])->toBe(2);
     File::ensureDirectoryExists(storage_path('framework/testing'));
     File::put(storage_path('framework/testing/vat-query-memory.json'), json_encode($result, JSON_THROW_ON_ERROR));
 });
 
-test('background VAT exports return immediately reuse pending work and deliver all three protected files', function (string $format) {
+test('direct VAT exports deliver all three files without dispatching background work', function (string $format) {
     $user = vatBookUser($this);
-    config(['cache.default' => 'array']);
     Queue::fake();
-    Storage::fake('reports');
     storeVatBookDte(vatBookDocument(['type' => '01']));
     $filters = vatBookFilters(['document_type' => '01', 'format' => $format, 'include_daily_summary' => true, 'include_dte_range' => true]);
-    $start = $this->postJson(route('contaduria.reportes.libro-iva.preparar'), $filters)->assertAccepted()->assertJsonPath('status', 'queued');
-    $id = $start->json('id');
-    $this->postJson(route('contaduria.reportes.libro-iva.preparar'), $filters)->assertAccepted()->assertJsonPath('id', $id);
-    Queue::assertPushed(GenerateVatBook::class, 1);
-    $this->getJson($start->json('statusUrl'))->assertOk()->assertJsonPath('status', 'queued');
-    $this->get(route('contaduria.reportes.libro-iva.archivo', $id))->assertNotFound();
-    app()->call([new GenerateVatBook($id), 'handle']);
-    $ready = $this->getJson($start->json('statusUrl'))->assertOk()->assertJsonPath('status', 'ready');
-    $file = $this->get($ready->json('downloadUrl'))->assertOk()->assertDownload('libro-iva-01-2026-12-01-2026-12-14.zip');
+    $url = route('contaduria.reportes.libro-iva', $filters);
+    $file = $this->get($url)->assertOk()->assertDownload('libro-iva-01-2026-12-01-2026-12-14.zip');
+    Queue::assertNothingPushed();
     $response = $file->baseResponse;
     expect($response)->toBeInstanceOf(BinaryFileResponse::class);
     $zip = new ZipArchive;
@@ -109,33 +106,26 @@ test('background VAT exports return immediately reuse pending work and deliver a
     expect($zip->numFiles)->toBe(3);
     expect($zip->getNameIndex(0))->toEndWith('-detalle.'.$format);
     $zip->close();
-    $other = User::factory()->create();
-    grantTestRoles($other, ['admin']);
-    $this->actingAs($other)->getJson($start->json('statusUrl'))->assertNotFound();
-    $this->get($ready->json('downloadUrl'))->assertNotFound();
-    $this->actingAs($user);
     $user->roles()->detach();
-    $this->getJson($start->json('statusUrl'))->assertForbidden();
-    $this->getJson($ready->json('downloadUrl'))->assertForbidden();
+    $this->getJson($url)->assertForbidden();
     Http::assertNothingSent();
 })->with(['pdf', 'csv', 'xlsx']);
 
-test('background VAT failures expose their diagnosis and expired downloads stay unavailable', function () {
+test('direct VAT validation returns its computed diagnosis without querying the source twice', function () {
     vatBookUser($this);
-    config(['cache.default' => 'array']);
     Queue::fake();
-    Storage::fake('reports');
     $id = storeVatBookDte(vatBookDocument(), ['pending' => true]);
     DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->update(['procesado' => true]);
-    $start = $this->postJson(route('contaduria.reportes.libro-iva.preparar'), vatBookFilters())->assertAccepted();
-    app()->call([new GenerateVatBook($start->json('id')), 'handle']);
-    $this->getJson($start->json('statusUrl'))->assertOk()->assertJsonPath('status', 'failed')->assertJsonPath('review.ready', false);
-    $this->get(route('contaduria.reportes.libro-iva.archivo', $start->json('id')))->assertNotFound();
-    $second = $this->postJson(route('contaduria.reportes.libro-iva.preparar'), vatBookFilters())->assertAccepted();
-    (new GenerateVatBook($second->json('id')))->failed(new RuntimeException('Timeout'));
-    $this->getJson($second->json('statusUrl'))->assertOk()->assertJsonPath('status', 'failed');
-    $this->travel(25)->hours();
-    $this->getJson($second->json('statusUrl'))->assertNotFound();
+    $db = DB::connection('dtesantacecilia');
+    $db->enableQueryLog();
+    $db->flushQueryLog();
+    $this->getJson(route('contaduria.reportes.libro-iva', vatBookFilters()))->assertUnprocessable()
+        ->assertJsonValidationErrors('vat_book_review')->assertJsonPath('review.ready', false)->assertJsonCount(1, 'review.issues');
+    $scans = array_filter($db->getQueryLog(), fn (array $query): bool => str_contains($query['query'], 'json_extract('));
+    $db->disableQueryLog();
+    $db->flushQueryLog();
+    expect($scans)->toHaveCount(2);
+    Queue::assertNothingPushed();
     Http::assertNothingSent();
 });
 

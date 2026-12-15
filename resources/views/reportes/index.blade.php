@@ -9,7 +9,7 @@
         $canVatBook = $area === 'contaduria' && in_array('ventas', $kinds, true);
     @endphp
 
-    <div class="mx-auto max-w-6xl space-y-6" x-data="vatBookReview(@js(['reviewUrl' => route('contaduria.reportes.libro-iva.revisar'), 'downloadUrl' => route('contaduria.reportes.libro-iva'), 'startUrl' => route('contaduria.reportes.libro-iva.preparar'), 'csrfToken' => csrf_token(), 'diagnosticUrl' => route('contaduria.reportes.libro-iva.diagnostico'), 'documentUrl' => route('contaduria.reportes.libro-iva.documento', ['id' => '__id__']), 'documentType' => $previous('document_type', '03')]))" x-init="@if($errors->any()) $nextTick(() => $flux.modal('report-error').show()) @endif">
+    <div class="mx-auto max-w-6xl space-y-6" x-data="vatBookReview(@js(['reviewUrl' => route('contaduria.reportes.libro-iva.revisar'), 'downloadUrl' => route('contaduria.reportes.libro-iva'), 'diagnosticUrl' => route('contaduria.reportes.libro-iva.diagnostico'), 'documentUrl' => route('contaduria.reportes.libro-iva.documento', ['id' => '__id__']), 'documentType' => $previous('document_type', '03')]))" x-init="@if($errors->any()) $nextTick(() => $flux.modal('report-error').show()) @endif">
         <p class="text-xs text-zinc-500 dark:text-zinc-400">{{ $area === 'libreria' ? 'Librería' : 'Contaduría' }} <span class="mx-1.5">/</span> Reportes</p>
         <header class="sale-panel-heading flex flex-wrap items-center justify-between gap-4 rounded-2xl px-6 py-5">
             <div>
@@ -192,7 +192,7 @@
                         <flux:button type="button" icon="magnifying-glass" x-on:click="review($el.closest('form'))" x-bind:disabled="busy">Revisar documentos</flux:button>
                         <flux:button type="submit" variant="primary" icon="arrow-down-tray" x-bind:disabled="busy"><span x-text="busy ? 'Comprobando…' : 'Generar libro'">Generar libro</span></flux:button>
                     </div>
-                    <p x-cloak x-show="busy" role="status" class="text-sm text-zinc-500">El reporte se prepara en segundo plano. Puedes usar otros módulos; conserva esta página abierta para recibir la descarga.</p>
+                    <p x-cloak x-show="busy" role="status" class="text-sm text-zinc-500">Consultando los documentos y preparando la descarga. Conserva esta ventana abierta.</p>
                     <p x-cloak x-show="error" x-text="error" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"></p>
                     <p x-cloak x-show="notice" x-text="notice" role="status" class="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700"></p>
                 </form>

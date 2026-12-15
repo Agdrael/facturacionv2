@@ -154,56 +154,39 @@ test('review failures identify the failing stage and server status', async () =>
     assert.match(state.error, /HTTP 502/);
 });
 
-test('background generation polls small status responses and downloads the completed ZIP', async () => {
-    const queued = { id: 'job', status: 'queued', statusUrl: '/status/job', message: 'En cola.' };
+test('both summaries download directly in one request without preparing or polling a background job', async () => {
     const { state, calls, saved } = setup([
-        json(queued, 202), json({ ...queued, status: 'processing' }),
-        json({ ...queued, status: 'ready', downloadUrl: '/file/job' }),
         new Response(new Uint8Array([80, 75, 3, 4, 1]), { headers: { 'content-type': 'application/zip' } }),
     ]);
-    state.config.startUrl = '/prepare';
-    state.config.csrfToken = 'csrf-token';
-    state.pause = async () => {};
     await state.generate({ fields: { ...filters, document_type: '01', include_daily_summary: '1', include_dte_range: '1' } });
-    assert.equal(calls.length, 4);
-    assert.equal(calls[0].options.method, 'POST');
-    assert.equal(calls[0].options.headers['X-CSRF-TOKEN'], 'csrf-token');
-    assert.equal(calls[3].url, '/file/job');
+    assert.equal(calls.length, 1);
+    assert.equal(new URL(calls[0].url).pathname, '/download');
     assert.equal(saved.length, 1);
     assert.match(saved[0].filename, /\.zip$/);
-    assert.equal(state.exportJob, null);
     assert.equal(state.busy, false);
 });
 
-test('a polling connection failure resumes the same background job without submitting another export', async () => {
-    const queued = { id: 'job', status: 'queued', statusUrl: '/status/job' };
+test('a direct download can be retried after a connection failure', async () => {
     const { state, calls, saved } = setup([
-        json(queued, 202), new TypeError('Failed to fetch'),
-        json({ ...queued, status: 'ready', downloadUrl: '/file/job' }), new Response('%PDF-test'),
+        new TypeError('Failed to fetch'), new Response('%PDF-test'),
     ]);
-    state.config.startUrl = '/prepare';
-    state.pause = async () => {};
     await state.generate({ fields: filters });
-    assert.equal(state.exportJob.id, 'job');
     assert.equal(saved.length, 0);
     await state.generate({ fields: filters });
-    assert.equal(calls.filter(call => call.options.method === 'POST').length, 1);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every(call => new URL(call.url).pathname === '/download'));
     assert.equal(saved.length, 1);
     assert.equal(state.error, '');
 });
 
-test('background fiscal problems open the cached diagnosis without another expensive review request', async () => {
-    const queued = { id: 'job', status: 'queued', statusUrl: '/status/job' };
+test('direct fiscal errors reuse the returned diagnosis without another expensive review request', async () => {
     const { state, calls, shown, saved } = setup([
-        json(queued, 202), json({ ...queued, status: 'failed', message: 'Revisa el sello.', review: { ready: false, issues: [issue] } }),
+        json({ errors: { vat_book_review: ['Revisa el sello.'] }, review: { ready: false, issues: [issue] } }, 422),
     ]);
-    state.config.startUrl = '/prepare';
-    state.pause = async () => {};
     await state.generate({ fields: filters });
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 1);
     assert.deepEqual(shown, ['vat-book-review']);
     assert.equal(state.reviewData.ready, false);
-    assert.equal(state.exportJob, null);
     assert.equal(state.error, 'Revisa el sello.');
     assert.equal(saved.length, 0);
 });

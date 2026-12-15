@@ -2,6 +2,7 @@
 
 namespace App\Services\Reports;
 
+use App\Exceptions\VatBookReviewRequired;
 use App\Models\User;
 use App\Services\Libreria\DteHistoryDocumentService;
 use App\Services\Libreria\ReceiptMoney;
@@ -28,7 +29,9 @@ class VatBookService
     {
         $analysis = $this->analyze($user, $filters);
         if ($analysis['issues'] !== []) {
-            throw ValidationException::withMessages(['vat_book_review' => 'Hay '.count($analysis['issues']).' documentos por revisar. '.$analysis['issues'][0]['messages'][0].' Abre «Revisar documentos» en el Libro de IVA.']);
+            $error = VatBookReviewRequired::withMessages(['vat_book_review' => 'Hay '.count($analysis['issues']).' documentos por revisar. '.$analysis['issues'][0]['messages'][0].' Abre «Revisar documentos» en el Libro de IVA.']);
+            $error->review = $this->reviewResult($user, $filters, $analysis);
+            throw $error;
         }
         $rows = $analysis['rows'];
         $excluded = $analysis['excluded'];
@@ -85,6 +88,14 @@ class VatBookService
     {
         $analysis = $this->analyze($user, $filters);
 
+        return $this->reviewResult($user, $filters, $analysis);
+    }
+
+    /** @param array<string, mixed> $filters
+     * @param array<string, mixed> $analysis
+     * @return array<string, mixed> */
+    private function reviewResult(User $user, array $filters, array $analysis): array
+    {
         return ['version' => 1, 'filters' => $filters, 'ready' => $analysis['issues'] === [], 'issues' => $analysis['issues'],
             'excluded' => $analysis['excluded'], 'checked' => $analysis['checked'], 'checkedAt' => now('America/El_Salvador')->format('d/m/Y H:i:s'),
             'checkedBy' => $user->name, 'scope' => self::SCOPE, 'environment' => config('services.factec.environment', '00')];
@@ -187,46 +198,56 @@ class VatBookService
                 }
                 $query->orWhere('invalidado', true);
             });
-            $records = $query->select($columns)->limit(config('reports.max_documents') + 1)->lazyById(25);
+            $recordIds = $query->orderBy('id')->limit(config('reports.max_documents') + 1)->pluck('id')->all();
+            $this->require(count($recordIds) <= config('reports.max_documents'), 'Hay demasiados registros fiscales. Reduce el período del libro.');
             $keys = [];
             $controls = [];
-            $count = 0;
-            foreach ($records as $record) {
-                $this->require(++$count <= config('reports.max_documents'), 'Hay demasiados registros fiscales. Reduce el período del libro.');
-                $row = $this->documents->fromRow($record);
-                $row['annulmentDate'] = $row['invalidated'] ? $this->annulments->fiscalDate($record) : null;
-                $types = $filters['document_type'] === '03' ? ['01', '03'] : ['01'];
-                if ($row['environment'] !== config('services.factec.environment', '00') || ! in_array($row['type'], $types, true)
-                    || $row['date'] > $filters['to'] || ($row['date'] < $filters['from'] && (! $row['invalidated'] || ($row['annulmentDate'] !== null && ($row['annulmentDate'] < $filters['from'] || $row['annulmentDate'] > $filters['to']))))) {
-                    continue;
-                }
-                if ($row['uuid'] === '') {
-                    $checked++;
-                    $issues[] = $this->diagnostics->issue($row, ['El registro fiscal #'.$row['id'].' no identifica su código de generación.']);
+            foreach (array_chunk($recordIds, 25) as $ids) {
+                $records = $db->table('public.dte_json')->whereIn('id', $ids)->select($columns)->orderBy('id')->get();
+                foreach ($records as $record) {
+                    $row = $this->documents->fromRow($record);
+                    $row['annulmentDate'] = $row['invalidated'] ? $this->annulments->fiscalDate($record) : null;
+                    $types = $filters['document_type'] === '03' ? ['01', '03'] : ['01'];
+                    if ($row['environment'] !== config('services.factec.environment', '00') || ! in_array($row['type'], $types, true)
+                        || $row['date'] > $filters['to'] || ($row['date'] < $filters['from'] && (! $row['invalidated'] || ($row['annulmentDate'] !== null && ($row['annulmentDate'] < $filters['from'] || $row['annulmentDate'] > $filters['to']))))) {
+                        continue;
+                    }
+                    if ($row['uuid'] === '') {
+                        $checked++;
+                        $issues[] = $this->diagnostics->issue($row, ['El registro fiscal #'.$row['id'].' no identifica su código de generación.']);
 
-                    continue;
+                        continue;
+                    }
+                    $keys[$row['uuid']] = true;
+                    $controls[$row['number']][$row['uuid']] = true;
                 }
-                $keys[$row['uuid']] = true;
-                $controls[$row['number']][$row['uuid']] = true;
             }
             unset($records, $record, $row);
+            if ($keys === []) {
+                return;
+            }
+            $copyIndex = $this->copyIndex($db, array_keys($keys));
             // Verify every stored copy, including copies whose date differs from the requested period.
             foreach (array_chunk(array_keys($keys), 50) as $uuids) {
                 $groups = [];
-                $copies = $db->table('public.dte_json')->where(function ($query) use ($db, $uuids): void {
-                    $query->whereIn(DB::raw('UPPER(TRIM(dte_id))'), $uuids);
-                    foreach (['resultado' => 'identificacion', 'respuesta2' => 'body.identificacion'] as $column => $path) {
-                        $query->orWhereIn(DB::raw('UPPER(TRIM('.$this->jsonText($db, $column, $path.'.codigoGeneracion').'))'), $uuids);
+                $copyIds = [];
+                foreach ($uuids as $uuid) {
+                    $this->require(isset($copyIndex[$uuid]), 'El documento fiscal '.$uuid.' cambió durante la consulta. Vuelve a revisar el período.');
+                    foreach ($copyIndex[$uuid] as $id) {
+                        $copyIds[$id] = $id;
                     }
-                })->select($columns)->limit(config('reports.max_documents') + 1)->lazyById(25);
-                $copyCount = 0;
-                foreach ($copies as $copy) {
-                    $this->require(++$copyCount <= config('reports.max_documents'), 'Hay demasiadas copias fiscales para verificar el libro. Reduce el período.');
-                    $row = $this->documents->fromRow($copy);
-                    $row['annulmentDate'] = $row['invalidated'] ? $this->annulments->fiscalDate($copy) : null;
-                    $key = in_array($row['uuid'], $uuids, true) ? $row['uuid'] : $row['record_uuid'];
-                    if (in_array($key, $uuids, true) && $row['environment'] === config('services.factec.environment', '00')) {
-                        $this->rememberCopy($groups, $key, $row);
+                }
+                $this->require(count($copyIds) <= config('reports.max_documents'), 'Hay demasiadas copias fiscales para verificar el libro. Reduce el período.');
+                ksort($copyIds);
+                foreach (array_chunk(array_values($copyIds), 25) as $ids) {
+                    $copies = $db->table('public.dte_json')->whereIn('id', $ids)->select($columns)->orderBy('id')->get();
+                    foreach ($copies as $copy) {
+                        $row = $this->documents->fromRow($copy);
+                        $row['annulmentDate'] = $row['invalidated'] ? $this->annulments->fiscalDate($copy) : null;
+                        $key = in_array($row['uuid'], $uuids, true) ? $row['uuid'] : $row['record_uuid'];
+                        if (in_array($key, $uuids, true) && $row['environment'] === config('services.factec.environment', '00')) {
+                            $this->rememberCopy($groups, $key, $row);
+                        }
                     }
                 }
                 unset($copies, $copy);
@@ -260,6 +281,40 @@ class VatBookService
             report($error);
             throw ValidationException::withMessages(['report' => 'No se pudo consultar el almacén fiscal de DTE. No se generará un libro incompleto.']);
         }
+    }
+
+    /** @param list<string> $uuids
+     * @return array<string, list<int>> */
+    private function copyIndex(Connection $db, array $uuids): array
+    {
+        $expressions = ['stored_uuid' => 'UPPER(TRIM(dte_id))',
+            'original_uuid' => 'UPPER(TRIM('.$this->jsonText($db, 'resultado', 'identificacion.codigoGeneracion').'))',
+            'confirmed_uuid' => 'UPPER(TRIM('.$this->jsonText($db, 'respuesta2', 'body.identificacion.codigoGeneracion').'))'];
+        $selection = json_encode($uuids, JSON_THROW_ON_ERROR);
+        $setQuery = $db->getDriverName() === 'pgsql' ? 'SELECT jsonb_array_elements_text(?::jsonb)' : 'SELECT value FROM json_each(?)';
+        $query = $db->table('public.dte_json')->select('id')->where(function ($query) use ($expressions, $selection, $setQuery): void {
+            foreach ($expressions as $expression) {
+                $query->orWhereRaw($expression.' IN ('.$setQuery.')', [$selection]);
+            }
+        });
+        foreach ($expressions as $alias => $expression) {
+            $query->selectRaw($expression.' AS '.$alias);
+        }
+        $limit = config('reports.max_documents') * 4;
+        $copies = $query->orderBy('id')->limit($limit + 1)->get();
+        $this->require($copies->count() <= $limit, 'Hay demasiadas copias fiscales para verificar el libro. Reduce el período.');
+        $wanted = array_fill_keys($uuids, true);
+        $index = [];
+        foreach ($copies as $copy) {
+            foreach (array_keys($expressions) as $field) {
+                $uuid = $copy->{$field};
+                if (isset($wanted[$uuid])) {
+                    $index[$uuid][(int) $copy->id] = (int) $copy->id;
+                }
+            }
+        }
+
+        return array_map(fn (array $ids): array => array_values($ids), $index);
     }
 
     /** @param array<string, array<string, mixed>> $groups
