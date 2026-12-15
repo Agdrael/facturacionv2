@@ -14,6 +14,8 @@ export function createVatBookReview(config) {
         search: '',
         page: 1,
         expanded: null,
+        exportJob: null,
+        exportFilters: '',
 
         get matchingIssues() {
             const term = this.search.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -109,7 +111,9 @@ export function createVatBookReview(config) {
         },
 
         async download() {
-            const response = await fetch(this.url(this.config.downloadUrl), { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+            const downloadUrl = this.config.startUrl ? await this.prepareDownload() : this.url(this.config.downloadUrl);
+            if (!downloadUrl) return;
+            const response = await fetch(downloadUrl, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
             if (!response.ok || response.redirected) throw await this.failure(response, 'descarga');
             const filters = new URLSearchParams(this.filters);
             const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -130,7 +134,56 @@ export function createVatBookReview(config) {
             await diagnostic.body?.cancel();
             const archive = extension === 'zip';
             this.save(blob, `libro-iva-${filters.get('document_type')}-${filters.get('from')}-${filters.get('to')}.${extension}`);
+            this.exportJob = null;
             this.notice = archive ? 'Descarga completada: el ZIP contiene el detalle y cada resumen en archivos separados.' : 'Libro generado y descargado correctamente.';
+        },
+
+        async prepareDownload() {
+            if (!this.exportJob || this.exportFilters !== this.filters) {
+                const response = await fetch(this.config.startUrl, {
+                    method: 'POST', body: this.filters, credentials: 'same-origin', cache: 'no-store',
+                    headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-TOKEN': this.config.csrfToken },
+                });
+                if (!response.ok || response.redirected) throw await this.failure(response, 'preparación');
+                this.exportJob = await response.json();
+                this.exportFilters = this.filters;
+            }
+            for (let attempt = 0; attempt < 360; attempt++) {
+                const job = this.exportJob;
+                this.notice = job.message || 'Preparando el reporte en segundo plano.';
+                if (job.status === 'ready' && job.downloadUrl) return job.downloadUrl;
+                if (job.status === 'failed') {
+                    this.exportJob = null;
+                    if (job.review) {
+                        this.reviewData = job.review;
+                        this.search = '';
+                        this.page = 1;
+                        this.expanded = null;
+                        this.showReview();
+                    }
+                    const error = new Error(job.message || 'No se pudo generar el reporte en segundo plano.');
+                    error.userFacing = true;
+                    throw error;
+                }
+                if (!['queued', 'processing'].includes(job.status) || !job.statusUrl) {
+                    this.exportJob = null;
+                    throw new Error('Estado de generación no válido.');
+                }
+                await this.pause();
+                const response = await fetch(job.statusUrl, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+                if (!response.ok || response.redirected) {
+                    if ([401, 403, 404, 419].includes(response.status)) this.exportJob = null;
+                    throw await this.failure(response, 'consulta del proceso');
+                }
+                this.exportJob = await response.json();
+            }
+            const error = new Error('El reporte sigue pendiente. Comprueba que el procesador de la cola reports esté activo. Pulsa Generar para volver a consultar el mismo proceso.');
+            error.userFacing = true;
+            throw error;
+        },
+
+        pause() {
+            return new Promise(resolve => setTimeout(resolve, 2000));
         },
 
         save(blob, filename) {

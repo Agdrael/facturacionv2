@@ -54,6 +54,12 @@ Route::middleware([
         ->middleware('can:contaduria.productos.ver')->name('contaduria.reportes.inventario');
     Route::get('contaduria/reportes/libro-iva/descargar', [ReportController::class, 'vatBook'])
         ->middleware('can:contaduria.reportes.ventas')->name('contaduria.reportes.libro-iva');
+    Route::post('contaduria/reportes/libro-iva/preparar', [ReportController::class, 'vatBookStart'])
+        ->middleware('can:contaduria.reportes.ventas')->name('contaduria.reportes.libro-iva.preparar');
+    Route::get('contaduria/reportes/libro-iva/procesos/{export}', [ReportController::class, 'vatBookStatus'])->whereUuid('export')
+        ->middleware('can:contaduria.reportes.ventas')->name('contaduria.reportes.libro-iva.estado');
+    Route::get('contaduria/reportes/libro-iva/procesos/{export}/archivo', [ReportController::class, 'vatBookFile'])->whereUuid('export')
+        ->middleware('can:contaduria.reportes.ventas')->name('contaduria.reportes.libro-iva.archivo');
     Route::get('contaduria/reportes/libro-iva/revisar', [ReportController::class, 'vatBookReview'])
         ->middleware('can:contaduria.reportes.ventas')->name('contaduria.reportes.libro-iva.revisar');
     Route::get('contaduria/reportes/libro-iva/diagnostico', [ReportController::class, 'vatBookDiagnostic'])

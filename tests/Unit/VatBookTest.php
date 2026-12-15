@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\EnsureUserIsEmpleado;
+use App\Jobs\GenerateVatBook;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Reports\VatBookExportService;
@@ -8,6 +9,8 @@ use App\Services\Reports\VatBookService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Laravel\WorkOS\Http\Middleware\ValidateSessionWithWorkOS;
@@ -81,6 +84,59 @@ PHP;
     expect($result['peak'])->toBeLessThan(128 * 1024 * 1024);
     File::ensureDirectoryExists(storage_path('framework/testing'));
     File::put(storage_path('framework/testing/vat-query-memory.json'), json_encode($result, JSON_THROW_ON_ERROR));
+});
+
+test('background VAT exports return immediately reuse pending work and deliver all three protected files', function (string $format) {
+    $user = vatBookUser($this);
+    config(['cache.default' => 'array']);
+    Queue::fake();
+    Storage::fake('reports');
+    storeVatBookDte(vatBookDocument(['type' => '01']));
+    $filters = vatBookFilters(['document_type' => '01', 'format' => $format, 'include_daily_summary' => true, 'include_dte_range' => true]);
+    $start = $this->postJson(route('contaduria.reportes.libro-iva.preparar'), $filters)->assertAccepted()->assertJsonPath('status', 'queued');
+    $id = $start->json('id');
+    $this->postJson(route('contaduria.reportes.libro-iva.preparar'), $filters)->assertAccepted()->assertJsonPath('id', $id);
+    Queue::assertPushed(GenerateVatBook::class, 1);
+    $this->getJson($start->json('statusUrl'))->assertOk()->assertJsonPath('status', 'queued');
+    $this->get(route('contaduria.reportes.libro-iva.archivo', $id))->assertNotFound();
+    app()->call([new GenerateVatBook($id), 'handle']);
+    $ready = $this->getJson($start->json('statusUrl'))->assertOk()->assertJsonPath('status', 'ready');
+    $file = $this->get($ready->json('downloadUrl'))->assertOk()->assertDownload('libro-iva-01-2026-12-01-2026-12-14.zip');
+    $response = $file->baseResponse;
+    expect($response)->toBeInstanceOf(BinaryFileResponse::class);
+    $zip = new ZipArchive;
+    expect($zip->open($response->getFile()->getPathname()))->toBeTrue();
+    expect($zip->numFiles)->toBe(3);
+    expect($zip->getNameIndex(0))->toEndWith('-detalle.'.$format);
+    $zip->close();
+    $other = User::factory()->create();
+    grantTestRoles($other, ['admin']);
+    $this->actingAs($other)->getJson($start->json('statusUrl'))->assertNotFound();
+    $this->get($ready->json('downloadUrl'))->assertNotFound();
+    $this->actingAs($user);
+    $user->roles()->detach();
+    $this->getJson($start->json('statusUrl'))->assertForbidden();
+    $this->getJson($ready->json('downloadUrl'))->assertForbidden();
+    Http::assertNothingSent();
+})->with(['pdf', 'csv', 'xlsx']);
+
+test('background VAT failures expose their diagnosis and expired downloads stay unavailable', function () {
+    vatBookUser($this);
+    config(['cache.default' => 'array']);
+    Queue::fake();
+    Storage::fake('reports');
+    $id = storeVatBookDte(vatBookDocument(), ['pending' => true]);
+    DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->update(['procesado' => true]);
+    $start = $this->postJson(route('contaduria.reportes.libro-iva.preparar'), vatBookFilters())->assertAccepted();
+    app()->call([new GenerateVatBook($start->json('id')), 'handle']);
+    $this->getJson($start->json('statusUrl'))->assertOk()->assertJsonPath('status', 'failed')->assertJsonPath('review.ready', false);
+    $this->get(route('contaduria.reportes.libro-iva.archivo', $start->json('id')))->assertNotFound();
+    $second = $this->postJson(route('contaduria.reportes.libro-iva.preparar'), vatBookFilters())->assertAccepted();
+    (new GenerateVatBook($second->json('id')))->failed(new RuntimeException('Timeout'));
+    $this->getJson($second->json('statusUrl'))->assertOk()->assertJsonPath('status', 'failed');
+    $this->travel(25)->hours();
+    $this->getJson($second->json('statusUrl'))->assertNotFound();
+    Http::assertNothingSent();
 });
 
 function vatBookUser(TestCase $test): User
