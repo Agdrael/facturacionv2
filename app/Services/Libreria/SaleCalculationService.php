@@ -86,8 +86,8 @@ class SaleCalculationService
             if (mb_strlen((string) $product->getAttribute('codigo')) > 25) {
                 throw ValidationException::withMessages(['items.'.$index => 'El código del producto supera los 25 caracteres admitidos por el DTE.']);
             }
-            if (trim($name) === '' || mb_strlen($name) > 255) {
-                throw ValidationException::withMessages(['items.'.$index => 'La descripción debe tener entre 1 y 255 caracteres.']);
+            if (trim($name) === '' || mb_strlen($name) > 1000) {
+                throw ValidationException::withMessages(['items.'.$index => 'La descripción debe tener entre 1 y 1000 caracteres, según el formato DTE.']);
             }
             $unit = (int) ($product->getAttribute('unidad') ?: ($product->getAttribute('tipo_prod') === 'S' ? 99 : 59));
             if ($unit < 1 || $unit > 99) {

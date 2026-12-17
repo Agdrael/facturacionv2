@@ -53,6 +53,36 @@ beforeEach(function () {
     $this->travelTo(now('America/El_Salvador')->setDate(2026, 11, 11)->setTime(10, 30));
 });
 
+test('sale descriptions longer than 255 characters are preserved in the stored detail and fiscal document', function (int $length) {
+    prepareDteGeneration($this);
+    $migration = require database_path('migrations/2026_12_17_110104_expand_sale_detail_name_length.php');
+    $migration->up();
+    $description = str_repeat('á', $length);
+    DB::table('public.productos')->where('id_producto', 1)->update(['descrip' => $description]);
+    $input = dteSalePayload();
+
+    $this->postJson(route('libreria.ventas.quote'), $input)->assertOk();
+    $response = $this->postJson(route('libreria.ventas.store'), $input)->assertCreated();
+    $journal = DB::table('libreria.venta_dtes')->find($response->json('id'));
+    $document = json_decode($journal->documento, true, 512, JSON_THROW_ON_ERROR);
+    expect($document['cuerpoDocumento'][0]['descripcion'])->toBe($description);
+    $this->assertDatabaseHas('libreria.venta_detalles', ['venta_id' => $journal->venta_id, 'producto_id' => 1, 'nombre' => $description]);
+    expect(fn () => $migration->down())->toThrow(RuntimeException::class, 'hay descripciones de venta');
+    Http::assertNothingSent();
+})->with([256, 1000]);
+
+test('sale descriptions still reject empty text and lengths exceeding the DTE format', function (string $description) {
+    prepareDteGeneration($this);
+    DB::table('public.productos')->where('id_producto', 1)->update(['descrip' => $description]);
+    $input = dteSalePayload();
+
+    $this->postJson(route('libreria.ventas.quote'), $input)->assertUnprocessable()->assertJsonValidationErrors('items.0');
+    $this->postJson(route('libreria.ventas.store'), $input)->assertUnprocessable()->assertJsonValidationErrors('items.0');
+    $this->assertDatabaseCount('libreria.ventas', 0);
+    $this->assertDatabaseCount('libreria.venta_dtes', 0);
+    Http::assertNothingSent();
+})->with(['vacía' => '   ', 'excede DTE' => str_repeat('á', 1001)]);
+
 test('academic installments bill only their amount and allow another payment only after confirmed application', function (string $funding, bool $receipts, int $month) {
     preparePartialEnrollment($this, $month);
     if ($receipts) {
