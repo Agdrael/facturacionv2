@@ -3,7 +3,7 @@ import { createInvalidationState } from './libreria-invalidation.js';
 export function createDteHistoryState() {
     return {
         ...createInvalidationState(),
-        generationNotice: '', jsonContent: '', jsonNumber: '', jsonLoading: false,
+        generationNotice: '', jsonLoading: false,
 
         showGenerationNotice(message) {
             this.generationNotice = message;
@@ -14,18 +14,23 @@ export function createDteHistoryState() {
             await this.$wire.refresh();
         },
 
-        async openJson(url, number) {
+        async downloadJson(url) {
             if (this.jsonLoading) return;
             this.jsonLoading = true;
-            this.jsonContent = '';
-            this.jsonNumber = number;
             try {
                 const response = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-                if (!response.ok) throw new Error('No se pudo consultar el JSON. Revisa tus permisos y vuelve a intentarlo.');
-                this.jsonContent = JSON.stringify(await response.json(), null, 2);
-                this.$flux.modal('dte-history-json').show();
+                if (!response.ok) throw new Error('No se pudo descargar el JSON. Revisa tus permisos y vuelve a intentarlo.');
+                const blob = await response.blob();
+                const objectUrl = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = objectUrl;
+                link.download = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || 'DTE.json';
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
             } catch (error) {
-                this.showGenerationNotice(error.message || 'No se pudo cargar el JSON.');
+                this.showGenerationNotice(error.message || 'No se pudo descargar el JSON.');
             } finally {
                 this.jsonLoading = false;
             }

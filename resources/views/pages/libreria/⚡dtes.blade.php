@@ -111,7 +111,7 @@ new class extends Component {
                                             @if($document['canPrint'])
                                                 <flux:button size="sm" variant="primary" icon="printer" class="w-24" :href="$document['printUrl']" target="_blank" rel="noopener" aria-label="Imprimir copia fiscal A4">Copia A4</flux:button>
                                             @endif
-                                            <flux:button size="sm" icon="code-bracket" class="w-20" aria-label="Ver JSON del documento" x-bind:disabled="jsonLoading" x-on:click="openJson(@js($document['jsonUrl']), @js($document['number']))">JSON</flux:button>
+                                            <flux:button size="sm" icon="arrow-down-tray" class="w-20" title="Descargar JSON" aria-label="Descargar JSON del documento" x-bind:disabled="jsonLoading" x-on:click="downloadJson(@js($document['jsonUrl']))">JSON</flux:button>
                                             <div class="w-8 shrink-0">
                                                 @if($document['canInvalidate'])
                                                     <flux:dropdown position="bottom" align="end">
@@ -147,12 +147,5 @@ new class extends Component {
         <div wire:key="dte-query-error-{{ md5($queryError.microtime()) }}"><x-catalog-notice name="dte-history-error" title="Revisar la consulta" kind="error" :automatic="true">{{ $queryError }}</x-catalog-notice></div>
     @endif
     @include('libreria.partials.venta-invalidacion')
-    <flux:modal name="dte-history-json" data-theme="light" class="w-full md:max-w-4xl!">
-        <div class="space-y-5">
-            <div class="sale-modal-heading"><p class="sale-label">Documento fiscal · Solo lectura</p><h2 class="mt-1 text-xl font-semibold">JSON del DTE</h2><p class="mt-2 break-all font-mono text-xs" x-text="jsonNumber"></p></div>
-            <pre class="max-h-[65vh] overflow-auto rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs leading-6" tabindex="0"><code x-text="jsonContent"></code></pre>
-            <div class="flex justify-end"><flux:modal.close><flux:button>Cerrar</flux:button></flux:modal.close></div>
-        </div>
-    </flux:modal>
     <x-catalog-notice name="dte-history-notice" title="Información del DTE"><p class="whitespace-pre-line" x-text="generationNotice"></p></x-catalog-notice>
 </div>

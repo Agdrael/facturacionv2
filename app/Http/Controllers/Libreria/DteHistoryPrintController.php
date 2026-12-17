@@ -17,7 +17,11 @@ class DteHistoryPrintController extends Controller
 {
     public function json(Request $request, int $id, DteHistoryService $history): JsonResponse
     {
-        return response()->json($history->json($request->user(), $id), 200, [
+        $document = $history->json($request->user(), $id);
+        $filename = preg_replace('/[^A-Za-z0-9_-]/', '_', (string) data_get($document, 'identificacion.numeroControl', '')) ?: 'DTE-'.$id;
+
+        return response()->json($document, 200, [
+            'Content-Disposition' => 'attachment; filename="'.$filename.'.json"',
             'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff',
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }

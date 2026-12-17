@@ -136,14 +136,16 @@ test('history offers invalidation only for native V2 documents to authorized adm
     }
 })->with([[['admin'], true], [['contador'], true], [['libreria'], false], [['libreria', 'contador'], true]]);
 
-test('viewing JSON uses the history permissions and IP scope without requiring printing permission', function () {
+test('downloading JSON uses the history permissions and IP scope without requiring printing permission', function () {
     prepareDteHistory($this);
     $own = insertHistoryDte(['pending' => true]);
     $foreign = insertHistoryDte(['register' => 'P002']);
     Role::query()->where('code', 'libreria')->sole()->permissions()->detach(Permission::query()->where('code', 'libreria.dtes.imprimir')->value('id'));
 
+    $number = json_decode(DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $own)->value('resultado'), true)['identificacion']['numeroControl'];
     $this->getJson(route('libreria.dtes.json', $own))->assertOk()->assertJsonPath('receptor.nombre', 'Ana Pérez')
-        ->assertJsonPath('identificacion.tipoDte', '01')->assertHeader('Cache-Control', 'no-store, private');
+        ->assertJsonPath('identificacion.tipoDte', '01')->assertHeader('Cache-Control', 'no-store, private')
+        ->assertHeader('Content-Disposition', 'attachment; filename="'.$number.'.json"');
     $this->getJson(route('libreria.dtes.json', $foreign))->assertNotFound();
     $this->getJson(route('libreria.dtes.json', 9999))->assertNotFound();
     Role::query()->where('code', 'libreria')->sole()->permissions()->detach(Permission::query()->where('code', 'libreria.dtes.ver')->value('id'));
