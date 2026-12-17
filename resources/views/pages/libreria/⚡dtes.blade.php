@@ -106,13 +106,28 @@ new class extends Component {
                                 <td class="whitespace-nowrap px-4 py-4 text-right text-sm font-semibold tabular-nums">{{ $document['total'] === null ? '—' : '$'.number_format((float) $document['total'], 2) }}</td>
                                 <td class="px-4 py-4"><span @class(['inline-flex rounded-md px-2 py-1 text-[10px] font-medium', 'bg-emerald-50 text-emerald-700' => $document['state'] === 'ACEPTADO', 'bg-red-50 text-red-700' => in_array($document['state'], ['ANULADO','RECHAZADO']), 'bg-amber-50 text-amber-800' => in_array($document['state'], ['PENDIENTE','REVISION'])]) title="{{ $document['issue'] }}">{{ $document['stateLabel'] }}</span></td>
                                 <td class="px-5 py-4 text-right">
-                                    <div class="flex min-w-36 flex-col items-stretch gap-2">
-                                        @if($document['canPrint'])<flux:button size="sm" icon="printer" :href="$document['printUrl']" target="_blank" rel="noopener">Imprimir A4</flux:button>@endif
-                                        @if(! $document['canPrint'])<span class="text-xs text-zinc-400">{{ auth()->user()->can('libreria.dtes.imprimir') ? 'Copia no disponible' : 'Sin permiso de impresión' }}</span>@endif
-                                        <flux:button size="sm" icon="code-bracket" x-bind:disabled="jsonLoading" x-on:click="openJson(@js($document['jsonUrl']), @js($document['number']))">Ver JSON</flux:button>
-                                        @if($document['canInvalidate'])
-                                            <flux:button size="sm" icon="no-symbol" x-bind:disabled="invalidating || invalidationLoading" x-on:click="openInvalidation(@js(['canInvalidate' => true, 'invalidationUrl' => $document['invalidationUrl']]))">{{ $document['state'] === 'ANULADO' ? 'Consultar anulación' : 'Anular' }}</flux:button>
-                                        @endif
+                                    <div class="flex min-w-56 flex-col items-end gap-2">
+                                        <div class="flex items-center justify-end gap-2 whitespace-nowrap">
+                                            @if($document['canPrint'])
+                                                <flux:button size="sm" variant="primary" icon="printer" class="w-24" :href="$document['printUrl']" target="_blank" rel="noopener" aria-label="Imprimir copia fiscal A4">Copia A4</flux:button>
+                                            @endif
+                                            <flux:button size="sm" icon="code-bracket" class="w-20" aria-label="Ver JSON del documento" x-bind:disabled="jsonLoading" x-on:click="openJson(@js($document['jsonUrl']), @js($document['number']))">JSON</flux:button>
+                                            <div class="w-8 shrink-0">
+                                                @if($document['canInvalidate'])
+                                                    <flux:dropdown position="bottom" align="end">
+                                                        <flux:button size="sm" icon="ellipsis-horizontal" class="w-8" aria-label="Más acciones del DTE" x-bind:disabled="invalidating || invalidationLoading" />
+                                                        <flux:menu data-theme="light">
+                                                            @if($document['state'] === 'ANULADO')
+                                                                <flux:menu.item icon="document-text" x-on:click="openInvalidation(@js(['canInvalidate' => true, 'invalidationUrl' => $document['invalidationUrl']]))">Consultar anulación</flux:menu.item>
+                                                            @else
+                                                                <flux:menu.item icon="no-symbol" variant="danger" x-on:click="openInvalidation(@js(['canInvalidate' => true, 'invalidationUrl' => $document['invalidationUrl']]))">Anular DTE</flux:menu.item>
+                                                            @endif
+                                                        </flux:menu>
+                                                    </flux:dropdown>
+                                                @endif
+                                            </div>
+                                        </div>
+                                        @if(! $document['canPrint'])<span class="pr-10 text-[11px] text-zinc-400">{{ auth()->user()->can('libreria.dtes.imprimir') ? 'Copia no disponible' : 'Sin permiso de impresión' }}</span>@endif
                                     </div>
                                 </td>
                             </tr>
