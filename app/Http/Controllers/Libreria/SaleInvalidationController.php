@@ -37,15 +37,15 @@ class SaleInvalidationController extends Controller
     public function store(InvalidateSaleRequest $request, int $journal, DteInvalidationService $invalidations): JsonResponse
     {
         $invalidations->prepare($journal, $request->validated(), (int) $request->user()?->getAuthIdentifier());
-        $saved = true;
         try {
-            $invalidations->save($journal);
+            return response()->json($invalidations->transmit($journal), 201);
         } catch (Throwable $error) {
             report($error);
-            $saved = false;
-        }
 
-        return response()->json([...$invalidations->result($journal), ...($saved ? [] : ['saved' => false, 'message' => 'Evento guardado en Laravel. Falta copiarlo a dte_json; al transmitir se reintentará el guardado sin duplicar la solicitud.'])], $saved ? 201 : 202);
+            return response()->json([...$invalidations->result($journal), 'message' => 'La solicitud quedó registrada, pero no se pudo completar la anulación. '.($error instanceof ValidationException
+                ? collect($error->errors())->flatten()->implode(' ')
+                : 'Consulta su estado antes de reintentar; no registres otra solicitud.')], 202);
+        }
     }
 
     public function transmit(Request $request, int $journal, DteInvalidationService $invalidations): JsonResponse

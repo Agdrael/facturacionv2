@@ -54,7 +54,7 @@ new class extends Component {
 };
 ?>
 
-<div class="mx-auto max-w-7xl space-y-6">
+<div class="mx-auto max-w-7xl space-y-6" x-data="dteHistory">
     <header class="flex flex-wrap items-end justify-between gap-4">
         <div>
             <p class="mb-1.5 text-xs text-zinc-500 dark:text-zinc-400">Librería <span class="mx-1.5">/</span> Consulta fiscal</p>
@@ -94,7 +94,7 @@ new class extends Component {
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-sm">
                     <thead class="bg-zinc-100 text-[11px] uppercase tracking-wide text-zinc-500"><tr>
-                        <th class="px-5 py-3">Documento / UUID</th><th class="px-4 py-3">Fecha de emisión</th><th class="px-4 py-3">Cliente</th><th class="px-4 py-3">Caja</th><th class="px-4 py-3 text-right">Total</th><th class="px-4 py-3">Estado</th><th class="px-5 py-3 text-right">Copia fiscal</th>
+                        <th class="px-5 py-3">Documento / UUID</th><th class="px-4 py-3">Fecha de emisión</th><th class="px-4 py-3">Cliente</th><th class="px-4 py-3">Caja</th><th class="px-4 py-3 text-right">Total</th><th class="px-4 py-3">Estado</th><th class="px-5 py-3 text-right">Acciones</th>
                     </tr></thead>
                     <tbody class="divide-y divide-zinc-200">
                         @forelse($documents as $document)
@@ -105,7 +105,16 @@ new class extends Component {
                                 <td class="px-4 py-4 font-mono text-xs">{{ $document['register'] ?: '—' }}</td>
                                 <td class="whitespace-nowrap px-4 py-4 text-right text-sm font-semibold tabular-nums">{{ $document['total'] === null ? '—' : '$'.number_format((float) $document['total'], 2) }}</td>
                                 <td class="px-4 py-4"><span @class(['inline-flex rounded-md px-2 py-1 text-[10px] font-medium', 'bg-emerald-50 text-emerald-700' => $document['state'] === 'ACEPTADO', 'bg-red-50 text-red-700' => in_array($document['state'], ['ANULADO','RECHAZADO']), 'bg-amber-50 text-amber-800' => in_array($document['state'], ['PENDIENTE','REVISION'])]) title="{{ $document['issue'] }}">{{ $document['stateLabel'] }}</span></td>
-                                <td class="px-5 py-4 text-right">@if($document['canPrint'])<flux:button size="sm" icon="printer" :href="$document['printUrl']" target="_blank" rel="noopener">Imprimir A4</flux:button>@else<span class="text-xs text-zinc-400">{{ auth()->user()->can('libreria.dtes.imprimir') ? 'No disponible' : 'Sin permiso' }}</span>@endif</td>
+                                <td class="px-5 py-4 text-right">
+                                    <div class="flex min-w-36 flex-col items-stretch gap-2">
+                                        @if($document['canPrint'])<flux:button size="sm" icon="printer" :href="$document['printUrl']" target="_blank" rel="noopener">Imprimir A4</flux:button>@endif
+                                        @if(! $document['canPrint'])<span class="text-xs text-zinc-400">{{ auth()->user()->can('libreria.dtes.imprimir') ? 'Copia no disponible' : 'Sin permiso de impresión' }}</span>@endif
+                                        <flux:button size="sm" icon="code-bracket" x-bind:disabled="jsonLoading" x-on:click="openJson(@js($document['jsonUrl']), @js($document['number']))">Ver JSON</flux:button>
+                                        @if($document['canInvalidate'])
+                                            <flux:button size="sm" icon="no-symbol" x-bind:disabled="invalidating || invalidationLoading" x-on:click="openInvalidation(@js(['canInvalidate' => true, 'invalidationUrl' => $document['invalidationUrl']]))">{{ $document['state'] === 'ANULADO' ? 'Consultar anulación' : 'Anular' }}</flux:button>
+                                        @endif
+                                    </div>
+                                </td>
                             </tr>
                         @empty
                             <tr><td colspan="7" class="px-6 py-16 text-center"><flux:icon.document-magnifying-glass class="mx-auto size-9 text-zinc-300" /><p class="mt-3 text-sm font-medium">No hay documentos con estos filtros</p><p class="mt-1 text-xs text-zinc-500">Revisa las fechas, el ambiente o la búsqueda.</p></td></tr>
@@ -122,4 +131,13 @@ new class extends Component {
     @if($queryError)
         <div wire:key="dte-query-error-{{ md5($queryError.microtime()) }}"><x-catalog-notice name="dte-history-error" title="Revisar la consulta" kind="error" :automatic="true">{{ $queryError }}</x-catalog-notice></div>
     @endif
+    @include('libreria.partials.venta-invalidacion')
+    <flux:modal name="dte-history-json" data-theme="light" class="w-full md:max-w-4xl!">
+        <div class="space-y-5">
+            <div class="sale-modal-heading"><p class="sale-label">Documento fiscal · Solo lectura</p><h2 class="mt-1 text-xl font-semibold">JSON del DTE</h2><p class="mt-2 break-all font-mono text-xs" x-text="jsonNumber"></p></div>
+            <pre class="max-h-[65vh] overflow-auto rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs leading-6" tabindex="0"><code x-text="jsonContent"></code></pre>
+            <div class="flex justify-end"><flux:modal.close><flux:button>Cerrar</flux:button></flux:modal.close></div>
+        </div>
+    </flux:modal>
+    <x-catalog-notice name="dte-history-notice" title="Información del DTE"><p class="whitespace-pre-line" x-text="generationNotice"></p></x-catalog-notice>
 </div>

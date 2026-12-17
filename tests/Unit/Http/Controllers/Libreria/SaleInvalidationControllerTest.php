@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\User;
+use App\Services\Dte\DteInvalidationService;
 use App\Services\Libreria\AcademicPaymentService;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
@@ -66,7 +67,9 @@ function invalidationInput(): array
 
 function prepareInvalidationEvent(TestCase $test, int $id): stdClass
 {
-    $test->postJson(route('libreria.ventas.invalidacion.store', $id), invalidationInput())->assertCreated()->assertJsonPath('invalidationState', 'PENDIENTE');
+    $invalidations = app(DteInvalidationService::class);
+    $invalidations->prepare($id, invalidationInput(), (int) auth()->id());
+    $invalidations->save($id);
 
     return DB::table('libreria.venta_invalidaciones')->where('venta_dte_id', $id)->first();
 }
@@ -82,6 +85,45 @@ test('invalidation endpoints require an authenticated session', function () {
     $this->getJson(route('libreria.ventas.invalidacion.show', 1))->assertUnauthorized();
     $this->postJson(route('libreria.ventas.invalidacion.store', 1), invalidationInput())->assertUnauthorized();
     $this->postJson(route('libreria.ventas.invalidacion.transmit', 1))->assertUnauthorized();
+});
+
+test('confirming an invalidation automatically transmits and reverses another operators sale once', function (string $role) {
+    $id = acceptedSaleForInvalidation($this);
+    $actor = User::factory()->make(['id' => 88]);
+    grantTestRoles($actor, [$role]);
+    $this->actingAs($actor);
+    Http::fake([
+        'https://factec.example.test/api/login/' => Http::response(['token' => 'test-token']),
+        'https://factec.example.test/api/invalidacion/' => fn ($request) => Http::response(['status' => 'OK', 'body' => [
+            'estado' => 'PROCESADO', 'codigoGeneracion' => $request['codigo_generacion'],
+            'ambiente' => '00', 'selloRecibido' => str_repeat('B', 40),
+        ]]),
+    ]);
+
+    $this->postJson(route('libreria.ventas.invalidacion.store', $id), invalidationInput())
+        ->assertCreated()->assertJsonPath('applied', true)->assertJsonPath('invalidationState', 'ACEPTADO_PRUEBA');
+    $this->postJson(route('libreria.ventas.invalidacion.store', $id), invalidationInput())
+        ->assertCreated()->assertJsonPath('applied', true);
+
+    $this->assertDatabaseHas('libreria.venta_invalidaciones', ['venta_dte_id' => $id, 'user_id' => 88]);
+    $this->assertDatabaseHas('libreria.ventas', ['id' => 1, 'estado' => 'ANULADO']);
+    $this->assertDatabaseCount('libreria.venta_invalidaciones', 1);
+    $this->assertDatabaseCount('inv.inv_documentos', 2);
+    Http::assertSentCount(2);
+})->with(['admin', 'contador']);
+
+test('a disabled transmission preserves the same event for recovery without reversing the sale', function () {
+    $id = acceptedSaleForInvalidation($this);
+    config(['services.factec.transmission_enabled' => false]);
+
+    $first = $this->postJson(route('libreria.ventas.invalidacion.store', $id), invalidationInput())
+        ->assertAccepted()->assertJsonPath('invalidationState', 'PENDIENTE')->assertJsonPath('applied', false);
+    $this->postJson(route('libreria.ventas.invalidacion.store', $id), invalidationInput())
+        ->assertAccepted()->assertJsonPath('uuid', $first->json('uuid'));
+
+    $this->assertDatabaseCount('libreria.venta_invalidaciones', 1);
+    $this->assertDatabaseHas('libreria.ventas', ['id' => 1, 'estado' => 'GENERADO']);
+    Http::assertNothingSent();
 });
 
 test('an operator cannot access or invalidate another operators DTE', function () {
@@ -186,12 +228,13 @@ test('the invalidation request validates its reason identities and explicit conf
 test('repeated preparation is idempotent and cannot overwrite an existing event with different data', function () {
     $id = acceptedSaleForInvalidation($this);
     $event = prepareInvalidationEvent($this, $id);
+    fakeInvalidationAcceptance($event);
 
     $this->postJson(route('libreria.ventas.invalidacion.store', $id), invalidationInput())->assertCreated()->assertJsonPath('uuid', $event->codigo_generacion);
     $this->postJson(route('libreria.ventas.invalidacion.store', $id), array_replace(invalidationInput(), ['reason' => 'Otra explicación diferente']))->assertUnprocessable();
 
     $this->assertDatabaseCount('libreria.venta_invalidaciones', 1);
-    Http::assertNothingSent();
+    Http::assertSentCount(2);
 });
 
 test('accepted invalidations mark the original external row and reverse inventory once preserving ownership', function () {
@@ -252,12 +295,12 @@ test('rejection uncertain results and different environments never reverse the s
     [['status' => 'OK', 'body' => ['ambiente' => '01', 'estado' => 'PROCESADO', 'selloRecibido' => 'wrong']], 'REVISION'],
 ]);
 
-test('a lost invalidation response persists its attempt and prevents another POST', function () {
+test('a lost automatic invalidation response persists its attempt and prevents another POST', function () {
     $id = acceptedSaleForInvalidation($this);
-    prepareInvalidationEvent($this, $id);
     Http::fake(['https://factec.example.test/api/login/' => Http::response(['token' => 'test-token']), 'https://factec.example.test/api/invalidacion/' => Http::failedConnection()]);
 
-    $this->postJson(route('libreria.ventas.invalidacion.transmit', $id))->assertOk()->assertJsonPath('invalidationState', 'REVISION');
+    $this->postJson(route('libreria.ventas.invalidacion.store', $id), invalidationInput())->assertCreated()->assertJsonPath('invalidationState', 'REVISION');
+    $this->postJson(route('libreria.ventas.invalidacion.store', $id), invalidationInput())->assertCreated()->assertJsonPath('invalidationState', 'REVISION');
     $this->postJson(route('libreria.ventas.invalidacion.transmit', $id))->assertOk()->assertJsonPath('applied', false);
 
     expect(DB::table('libreria.venta_invalidaciones')->value('intento_at'))->not->toBeNull();
@@ -414,8 +457,9 @@ test('correction invalidations require an accepted replacement and preserve its 
     $other = $this->postJson(route('libreria.ventas.store'), $sale)->assertCreated()->json();
     DB::table('libreria.venta_dtes')->where('id', $other['id'])->update(['transmision_estado' => 'ACEPTADO_PRUEBA', 'sello_recepcion' => str_repeat('A', 40)]);
     $input['replacement'] = $other['uuid'];
+    config(['services.factec.transmission_enabled' => false]);
 
-    $this->postJson(route('libreria.ventas.invalidacion.store', $id), $input)->assertCreated();
+    $this->postJson(route('libreria.ventas.invalidacion.store', $id), $input)->assertAccepted()->assertJsonPath('invalidationState', 'PENDIENTE');
 
     $event = json_decode(DB::table('libreria.venta_invalidaciones')->value('documento'), true);
     expect($event['documento']['codigoGeneracionR'])->toBe($other['uuid']);

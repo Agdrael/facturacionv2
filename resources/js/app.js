@@ -1,4 +1,5 @@
 import './libreria-sale';
+import './libreria-dte-history';
 import './contaduria-catalog';
 import './catalog-select';
 import './product-pricing';

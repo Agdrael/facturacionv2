@@ -85,12 +85,35 @@ class DteHistoryService
             });
             $result = new LengthAwarePaginator($payload['rows'], $payload['total'], 25, $page, ['path' => LengthAwarePaginator::resolveCurrentPath(), 'pageName' => 'dtesPage']);
             $canPrint = $user->can('libreria.dtes.imprimir');
+            $uuids = array_values(array_filter(array_column($payload['rows'], 'uuid'), fn (string $uuid): bool => Str::isUuid($uuid)));
+            $native = $user->hasRole(['admin', 'contador']) && $user->can('libreria.ventas.invalidar')
+                ? DB::table('libreria.venta_dtes')->whereIn('codigo_generacion', [...$uuids, ...array_map(strtolower(...), $uuids)])
+                    ->get(['id', 'codigo_generacion', 'numero_control'])->keyBy(fn (stdClass $journal): string => strtoupper(trim($journal->codigo_generacion)))
+                : collect();
 
-            return $result->through(fn (array $row): array => $this->present((object) $row, $canPrint));
+            return $result->through(function (array $row) use ($canPrint, $native): array {
+                $journal = $native->get($row['uuid']);
+                $canInvalidate = $journal !== null && $journal->numero_control === $row['number']
+                    && in_array($row['type'], ['01', '03'], true) && in_array($row['state'], ['ACEPTADO', 'ANULADO'], true);
+
+                return $this->present((object) $row, $canPrint, false, $canInvalidate ? $journal->id : null);
+            });
         } catch (Throwable $error) {
             report($error);
             throw ValidationException::withMessages(['source' => 'No se pudo consultar el almacén de DTE. Reintenta; no se han modificado documentos.']);
         }
+    }
+
+    /** @return array<string, mixed> */
+    public function json(User $user, int $id): array
+    {
+        Gate::forUser($user)->authorize('libreria.dtes.ver');
+        $raw = DB::connection('dtesantacecilia')->table('public.dte_json')->where('id', $id)->first();
+        abort_if($raw === null, 404);
+        $document = $this->documents->fromRow($raw);
+        abort_unless($this->globalAccess($user) || $document['register'] === $this->points->resolve(request()), 404);
+
+        return $document['document'];
     }
 
     /** @return array<string, mixed> */
@@ -153,7 +176,7 @@ class DteHistoryService
     }
 
     /** @return array<string, mixed> */
-    private function present(stdClass $row, bool $canPrint, bool $verified = false): array
+    private function present(stdClass $row, bool $canPrint, bool $verified = false, ?int $invalidationId = null): array
     {
         $state = (string) $row->state;
 
@@ -165,6 +188,9 @@ class DteHistoryService
             'issue' => $state === 'REVISION' ? ($verified ? 'Documento, identidad o respuesta de Hacienda inconsistentes. Requiere revisión antes de imprimir.' : 'El registro no conserva un estado concluyente. La comprobación fiscal se realiza al imprimir.') : null,
             'canPrint' => $canPrint && in_array($state, ['ACEPTADO', 'ANULADO'], true),
             'printUrl' => route('libreria.dtes.imprimir', (int) $row->id),
+            'jsonUrl' => route('libreria.dtes.json', (int) $row->id),
+            'canInvalidate' => $invalidationId !== null,
+            'invalidationUrl' => $invalidationId !== null ? route('libreria.ventas.invalidacion.show', $invalidationId) : null,
         ];
     }
 

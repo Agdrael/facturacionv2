@@ -153,7 +153,7 @@ class DteInvalidationService
         }
         $message = $event->aplicada_at !== null ? 'Invalidación confirmada y venta anulada. Se devolvieron las existencias y se liberaron las cuotas correspondientes.'
             : ($event->error ?? match ($event->estado) {
-                'PENDIENTE' => 'Evento de invalidación preparado. Revisa el JSON y confirma su transmisión.',
+                'PENDIENTE' => 'La solicitud está registrada y aún no se ha enviado. Completa la anulación desde esta misma solicitud.',
                 'ENVIANDO' => 'Hay una invalidación en curso o interrumpida. Consulta su respuesta; no se reenviará automáticamente.',
                 default => 'Consulta la respuesta de la invalidación.',
             });

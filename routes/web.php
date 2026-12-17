@@ -61,6 +61,8 @@ Route::middleware([
     Route::get('contaduria/reportes/libro-iva/documentos/{id}', [ReportController::class, 'vatBookDocument'])->whereNumber('id')
         ->middleware('can:contaduria.reportes.ventas')->name('contaduria.reportes.libro-iva.documento');
     Route::livewire('libreria/dtes', 'pages::libreria.dtes')->middleware('can:libreria.dtes.ver')->name('libreria.dtes.index');
+    Route::get('libreria/dtes/{id}/json', [DteHistoryPrintController::class, 'json'])->whereNumber('id')
+        ->middleware('can:libreria.dtes.ver')->name('libreria.dtes.json');
     Route::get('libreria/dtes/{id}/pdf', DteHistoryPrintController::class)->whereNumber('id')
         ->middleware(['can:libreria.dtes.ver', 'can:libreria.dtes.imprimir'])->name('libreria.dtes.imprimir');
     foreach (['libreria', 'contaduria'] as $area) {

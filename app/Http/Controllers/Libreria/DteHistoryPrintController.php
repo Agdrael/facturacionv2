@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Services\Libreria\DteHistoryService;
 use App\Services\Libreria\DtePrintService;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Validation\ValidationException;
@@ -14,6 +15,13 @@ use Throwable;
 
 class DteHistoryPrintController extends Controller
 {
+    public function json(Request $request, int $id, DteHistoryService $history): JsonResponse
+    {
+        return response()->json($history->json($request->user(), $id), 200, [
+            'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff',
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
     public function __invoke(Request $request, int $id, DteHistoryService $history, DtePrintService $printer): Response
     {
         try {

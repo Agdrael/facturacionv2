@@ -46,6 +46,7 @@ afterEach(function () {
 function prepareDteHistory(TestCase $test, array $roles = ['libreria']): User
 {
     DB::statement("ATTACH DATABASE ':memory:' AS libreria");
+    DB::statement('CREATE TABLE libreria.venta_dtes (id INTEGER PRIMARY KEY AUTOINCREMENT, venta_id INTEGER, codigo_generacion TEXT UNIQUE, numero_control TEXT, documento TEXT)');
     (require database_path('migrations/0001_01_01_000000_create_users_table.php'))->up();
     (require database_path('migrations/2026_12_02_135558_create_report_settings_table.php'))->up();
     $remote = DB::connection('dtesantacecilia');
@@ -115,9 +116,42 @@ function dteHistoryFilters(array $overrides = []): array
     return [...['search' => '', 'from' => '', 'to' => '', 'status' => '', 'environment' => '01', 'register' => 'all'], ...$overrides];
 }
 
+test('history offers invalidation only for native V2 documents to authorized admin and contador roles', function (array $roles, bool $allowed) {
+    $user = prepareDteHistory($this, $roles);
+    $doc = dteHistoryDocument();
+    $id = insertHistoryDte(['document' => $doc]);
+    $legacy = insertHistoryDte();
+    $journal = DB::table('libreria.venta_dtes')->insertGetId([
+        'codigo_generacion' => strtolower($doc['identificacion']['codigoGeneracion']), 'numero_control' => $doc['identificacion']['numeroControl'],
+    ]);
+    $history = app(DteHistoryService::class);
+    $rows = $history->search($user, dteHistoryFilters())->keyBy('id');
+
+    expect($rows[$id]['canInvalidate'])->toBe($allowed)
+        ->and($rows[$legacy]['canInvalidate'])->toBeFalse()
+        ->and($rows[$id]['invalidationUrl'])->toBe($allowed ? route('libreria.ventas.invalidacion.show', $journal) : null);
+    if ($allowed) {
+        Role::query()->whereIn('code', $roles)->each(fn ($role) => $role->permissions()->detach(Permission::query()->where('code', 'libreria.ventas.invalidar')->value('id')));
+        expect($history->search($user, dteHistoryFilters())->keyBy('id')[$id]['canInvalidate'])->toBeFalse();
+    }
+})->with([[['admin'], true], [['contador'], true], [['libreria'], false], [['libreria', 'contador'], true]]);
+
+test('viewing JSON uses the history permissions and IP scope without requiring printing permission', function () {
+    prepareDteHistory($this);
+    $own = insertHistoryDte(['pending' => true]);
+    $foreign = insertHistoryDte(['register' => 'P002']);
+    Role::query()->where('code', 'libreria')->sole()->permissions()->detach(Permission::query()->where('code', 'libreria.dtes.imprimir')->value('id'));
+
+    $this->getJson(route('libreria.dtes.json', $own))->assertOk()->assertJsonPath('receptor.nombre', 'Ana Pérez')
+        ->assertJsonPath('identificacion.tipoDte', '01')->assertHeader('Cache-Control', 'no-store, private');
+    $this->getJson(route('libreria.dtes.json', $foreign))->assertNotFound();
+    $this->getJson(route('libreria.dtes.json', 9999))->assertNotFound();
+    Role::query()->where('code', 'libreria')->sole()->permissions()->detach(Permission::query()->where('code', 'libreria.dtes.ver')->value('id'));
+    $this->getJson(route('libreria.dtes.json', $own))->assertForbidden();
+});
+
 function rememberDteDiscountDetails(array $doc, array $discounts, array $prices): void
 {
-    DB::statement('CREATE TABLE libreria.venta_dtes (venta_id INTEGER, codigo_generacion TEXT, documento TEXT)');
     DB::statement('CREATE TABLE libreria.venta_detalles (id INTEGER PRIMARY KEY, venta_id INTEGER, nombre TEXT, cantidad NUMERIC, valor_unitario NUMERIC, valor_descuento NUMERIC)');
     DB::table('libreria.venta_dtes')->insert(['venta_id' => 1, 'codigo_generacion' => $doc['identificacion']['codigoGeneracion'], 'documento' => json_encode($doc)]);
     foreach (array_values($doc['cuerpoDocumento']) as $index => $line) {
