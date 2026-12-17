@@ -36,6 +36,8 @@ class DtePrintService
 
             public string $stateMark = '';
 
+            public bool $annulled = false;
+
             public function Header(): void
             {
                 if ($this->getPage() > 1) {
@@ -52,6 +54,19 @@ class DtePrintService
 
             public function Footer(): void
             {
+                if ($this->annulled) {
+                    $width = $this->getPageWidth();
+                    $height = $this->getPageHeight();
+                    $this->StartTransform();
+                    $this->Rotate(45, $width / 2, $height / 2);
+                    $this->setAlpha(0.14);
+                    $this->SetTextColor(175, 35, 35);
+                    $this->SetFont('dejavusans', 'B', 76);
+                    $this->SetXY(($width - 194) / 2, ($height - 32) / 2);
+                    $this->Cell(194, 32, 'ANULADO', 0, 0, 'C');
+                    $this->StopTransform();
+                    $this->setAlpha(1);
+                }
                 $this->SetY(-15);
                 $this->SetDrawColor(180, 180, 180);
                 $this->Line(8, $this->GetY(), 202, $this->GetY());
@@ -62,6 +77,7 @@ class DtePrintService
             }
         };
         $pdf->reference = $record['number'];
+        $pdf->annulled = $record['state'] === 'ANULADO';
         $pdf->stateMark = implode(' · ', array_filter([$record['state'] === 'ANULADO' ? 'ANULADO' : null, $record['environment'] === '00' ? 'AMBIENTE DE PRUEBAS' : null]));
         $pdf->SetCreator('Facturación · Colegio Santa Cecilia');
         $pdf->SetTitle($record['number']);
